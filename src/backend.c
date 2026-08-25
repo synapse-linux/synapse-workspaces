@@ -321,6 +321,41 @@ int sw_backend_overview_dismiss(void) {
     return -1;
 }
 
+int sw_backend_transition(const char *direction, const char *kind, int base,
+                          const char *child_id) {
+    const char *command = quickshell_command();
+    if (!command || (strcmp(direction, "up") != 0 && strcmp(direction, "down") != 0)
+        || (strcmp(kind, "base") != 0 && strcmp(kind, "child") != 0)
+        || base < 1 || base > SYNAPSE_WORKSPACES_BASE_COUNT
+        || (strcmp(kind, "child") == 0 && (!child_id || !*child_id))) {
+        errno = EINVAL;
+        return -1;
+    }
+    char base_text[4];
+    if (snprintf(base_text, sizeof(base_text), "%d", base) >= (int)sizeof(base_text)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    char *arguments[] = {(char *)command, "-c", "synapse", "ipc", "call",
+                         "synapse", "workspaceTransition", (char *)direction,
+                         (char *)kind, base_text,
+                         (char *)(child_id && *child_id ? child_id : "-"), NULL};
+    char *output = NULL;
+    size_t size = 0;
+    if (sw_run_capture(arguments, &output, &size, 2000) != 0) {
+        free(output);
+        return -1;
+    }
+    bool accepted = (size == 2 && memcmp(output, "ok", 2) == 0)
+        || (size == 3 && memcmp(output, "ok\n", 3) == 0);
+    free(output);
+    if (!accepted) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
 const sw_workspace_observation *sw_backend_find(const sw_backend_snapshot *snapshot,
                                                 const char *workspace) {
     if (!snapshot || !workspace) return NULL;

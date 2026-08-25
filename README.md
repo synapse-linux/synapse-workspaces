@@ -71,10 +71,11 @@ publication and restored if reload fails.
 - 256 KiB backend output;
 - 2 second Hyprland subprocess timeout.
 
-## Alpha 2 boundary
+## Alpha 3 boundary
 
-Alpha 2 adds conditional overview dismissal so a gesture broker can close the
-overview without also revealing another surface. This repository remains the
-topology and semantic-action authority; the Quickshell presentation, physical
-Mission Control binding, dedicated-fullscreen transactions and automatic
-ephemeral cleanup remain separate consumers.
+Alpha 3 adds best-effort semantic transition feedback after successful vertical
+navigation. Conditional overview dismissal still prevents a close gesture from
+revealing another surface. This repository remains the topology and action
+authority; Quickshell presentation, physical Mission Control binding,
+dedicated-fullscreen transactions and automatic ephemeral cleanup remain
+separate consumers.

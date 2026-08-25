@@ -65,6 +65,15 @@ case ${6-} in
       printf 'not-open\n'
     fi
     ;;
+  workspaceTransition)
+    [[ ${7-} == up || ${7-} == down ]]
+    [[ ${8-} == base || ${8-} == child ]]
+    [[ ${9-} =~ ^[1-4]$ ]]
+    if [[ ${8-} == child ]]; then [[ ${10-} =~ ^b[1-4]-c[1-9][0-9]{0,6}$ ]];
+    else [[ ${10-} == - ]]; fi
+    printf '%s %s %s %s\n' "$7" "$8" "$9" "${10-}" >>"$SW_FAKE_BACKEND/transitions"
+    printf 'ok\n'
+    ;;
   *) exit 2 ;;
 esac
 SH
@@ -92,7 +101,7 @@ expect_fail() { if "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; e
 expect_exit() { local wanted=$1; shift; set +e; "$@" >/dev/null 2>&1; local actual=$?; set -e; [[ $actual == "$wanted" ]] || { echo "expected exit $wanted, got $actual: $*" >&2; exit 1; }; }
 json_assert() { python -c "import json,sys;j=json.load(sys.stdin);$1"; }
 
-"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.2'
+"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.3'
 SYNAPSE_WORKSPACES_HYPRCTL=/nonexistent "$binary" status --format json \
   | json_assert 'assert j["schema"]=="synapse.workspaces.status/v1" and j["backendAvailable"] is False and j["baseCount"]==4'
 plan=$($binary plan ensure-bases --format json)
@@ -118,11 +127,13 @@ printf '%s' "$create" | json_assert 'assert j["applied"] is True and j["revision
 ! grep -Fq 'workspace = name:synapse-child-b2-c1' "$SYNAPSE_WORKSPACES_CONFIG"
 status=$($binary status --format json)
 printf '%s' "$status" | json_assert 'assert j["current"]=={"kind":"child","base":2,"childId":"b2-c1"} and j["childCount"]==1'
-$binary navigate up --format json | json_assert 'assert j["changed"] is True and j["target"]=="base:2"'
+$binary navigate up --format json | json_assert 'assert j["changed"] is True and j["target"]=="base:2" and j["visualFeedback"] is True'
 [[ $(cat "$root/backend/current") == 2 ]]
-$binary navigate down --format json | json_assert 'assert j["changed"] is True and j["target"]=="b2-c1"'
+$binary navigate down --format json | json_assert 'assert j["changed"] is True and j["target"]=="b2-c1" and j["visualFeedback"] is True'
+printf 'up base 2 -\ndown child 2 b2-c1\n' | cmp - <(head -n 2 "$root/backend/transitions")
 expect_exit 3 "$binary" plan remove-child --id b2-c1 --format json
-$binary navigate up --format json >/dev/null
+SYNAPSE_WORKSPACES_QS=/nonexistent $binary navigate up --format json \
+  | json_assert 'assert j["changed"] is True and j["target"]=="base:2" and j["visualFeedback"] is False'
 remove_plan=$($binary plan remove-child --id b2-c1 --format json)
 printf '%s' "$remove_plan" | json_assert 'assert j["ready"] is True and j["confirmation"]=="remove-child:b2-c1:r2"'
 $binary apply remove-child --id b2-c1 --revision 2 --confirm remove-child:b2-c1:r2 --format json \

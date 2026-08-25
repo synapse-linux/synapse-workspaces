@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.3
+
+- Emit bounded best-effort Quickshell transition feedback after successful
+  vertical navigation.
+- Keep navigation successful when the optional visual provider is unavailable.
+
 ## 0.1.0-alpha.2
 
 - Add an atomic overview `dismiss` action that reports whether an open overview

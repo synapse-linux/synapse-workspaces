@@ -492,10 +492,16 @@ static int navigate(const sw_topology *topology, const char *direction, sw_forma
         fputs("synapse-workspaces: workspace navigation failed\n", stderr);
         return 1;
     }
+    int visual_base = target_child ? target_child->base : target_base;
+    bool visual_feedback = sw_backend_transition(direction,
+                                                  target_child ? "child" : "base",
+                                                  visual_base,
+                                                  target_child ? target_child->id : NULL) == 0;
     if (format == SW_JSON) {
         printf("{\"schema\":\"%s\",\"action\":\"navigate\",\"direction\":\"%s\",\"changed\":true,\"target\":",
                SYNAPSE_WORKSPACES_SCHEMA_ACTION, direction);
-        synapse_json_string(stdout, target); fputs("}\n", stdout);
+        synapse_json_string(stdout, target);
+        printf(",\"visualFeedback\":%s}\n", visual_feedback ? "true" : "false");
     } else printf("Navigated %s to %s\n", direction, target);
     return 0;
 }

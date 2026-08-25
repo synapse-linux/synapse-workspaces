@@ -52,7 +52,9 @@ topology edge, making gesture invocation idempotent. Overview show/hide/dismiss
 uses fixed direct Quickshell IPC argv. `dismiss` closes only an open overview,
 returns `changed:false` with exit 1 when there is nothing to close, and lets a
 gesture broker avoid revealing another surface on the same gesture. Missing
-provider capability returns exit 3.
+provider capability returns exit 3. Successful vertical navigation also reports
+`visualFeedback:true|false`; feedback is best-effort and never turns a completed
+workspace switch into an error.
 
 ## Internal `synapse.workspaces.state/v1`
 
