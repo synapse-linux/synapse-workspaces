@@ -48,9 +48,11 @@ is returned.
 `activate`, `navigate` and `overview` are non-persistent interaction actions.
 Targets are limited to `base:1` through `base:4` or ids present in authoritative
 state. Vertical navigation returns `changed:false,reason:"boundary"` at a
-topology edge, making gesture invocation idempotent. Overview show/hide uses a
-fixed direct Quickshell IPC argv and returns exit 3 when the optional provider
-is unavailable.
+topology edge, making gesture invocation idempotent. Overview show/hide/dismiss
+uses fixed direct Quickshell IPC argv. `dismiss` closes only an open overview,
+returns `changed:false` with exit 1 when there is nothing to close, and lets a
+gesture broker avoid revealing another surface on the same gesture. Missing
+provider capability returns exit 3.
 
 ## Internal `synapse.workspaces.state/v1`
 

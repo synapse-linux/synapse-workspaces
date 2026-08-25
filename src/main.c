@@ -104,7 +104,7 @@ static void usage(FILE *out) {
           "  synapse-workspaces apply remove-child --id ID --revision N --confirm TOKEN [--format text|json]\n"
           "  synapse-workspaces activate base:1..4|CHILD_ID [--format text|json]\n"
           "  synapse-workspaces navigate up|down [--format text|json]\n"
-          "  synapse-workspaces overview show|hide [--format text|json]\n"
+          "  synapse-workspaces overview show|hide|dismiss [--format text|json]\n"
           "  synapse-workspaces --version\n", out);
 }
 
@@ -561,13 +561,27 @@ int main(int argc, char **argv) {
         return activate_target(&topology, argv[2], arguments.format);
     }
     if (strcmp(argv[1], "overview") == 0) {
-        if (argc < 3 || (strcmp(argv[2], "show") != 0 && strcmp(argv[2], "hide") != 0)) {
+        if (argc < 3 || (strcmp(argv[2], "show") != 0
+            && strcmp(argv[2], "hide") != 0
+            && strcmp(argv[2], "dismiss") != 0)) {
             usage(stderr); return 2;
         }
         options arguments;
         if (parse_options(argc, argv, 3, &arguments) != 0 || arguments.base
             || arguments.lifetime_set || arguments.id || arguments.confirm
             || arguments.revision_set) { usage(stderr); return 2; }
+        if (strcmp(argv[2], "dismiss") == 0) {
+            int dismissed = sw_backend_overview_dismiss();
+            if (dismissed < 0) {
+                fputs("synapse-workspaces: overview provider unavailable\n", stderr);
+                return 3;
+            }
+            if (arguments.format == SW_JSON)
+                printf("{\"schema\":\"%s\",\"action\":\"overview\",\"state\":\"hidden\",\"changed\":%s}\n",
+                       SYNAPSE_WORKSPACES_SCHEMA_ACTION, dismissed ? "true" : "false");
+            else printf("Overview: %s\n", dismissed ? "hidden" : "not open");
+            return dismissed ? 0 : 1;
+        }
         bool show = strcmp(argv[2], "show") == 0;
         if (sw_backend_overview(show) != 0) {
             fputs("synapse-workspaces: overview provider unavailable\n", stderr);

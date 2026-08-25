@@ -31,6 +31,7 @@ synapse-workspaces navigate up --format json
 synapse-workspaces navigate down --format json
 synapse-workspaces activate base:3 --format json
 synapse-workspaces overview show --format json
+synapse-workspaces overview dismiss --format json
 ```
 
 Topology mutations use revision-checked plan/apply. Focus navigation is a
@@ -70,10 +71,10 @@ publication and restored if reload fails.
 - 256 KiB backend output;
 - 2 second Hyprland subprocess timeout.
 
-## Alpha 1 boundary
+## Alpha 2 boundary
 
-Alpha 1 provides the topology core, guarded base/child mutations, semantic
-activation/navigation and bounded overview delegation to the Quickshell IPC
-provider. The animated Quickshell overview itself, Mission Control key binding,
-dedicated-fullscreen transactions and automatic ephemeral cleanup remain
-separate consumers built after this authority is installed and validated.
+Alpha 2 adds conditional overview dismissal so a gesture broker can close the
+overview without also revealing another surface. This repository remains the
+topology and semantic-action authority; the Quickshell presentation, physical
+Mission Control binding, dedicated-fullscreen transactions and automatic
+ephemeral cleanup remain separate consumers.

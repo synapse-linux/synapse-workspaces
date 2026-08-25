@@ -46,11 +46,27 @@ cat >"$root/bin/qs" <<'SH'
 set -euo pipefail
 [[ ${1-} == -c && ${2-} == synapse && ${3-} == ipc && ${4-} == call && ${5-} == synapse ]]
 case ${6-} in
-  workspaceOverview) printf 'show\n' >>"$SW_FAKE_BACKEND/overview" ;;
-  workspaceOverviewClose) printf 'hide\n' >>"$SW_FAKE_BACKEND/overview" ;;
+  workspaceOverview)
+    : >"$SW_FAKE_BACKEND/overview-open"
+    printf 'show\n' >>"$SW_FAKE_BACKEND/overview"
+    printf 'ok\n'
+    ;;
+  workspaceOverviewClose)
+    rm -f "$SW_FAKE_BACKEND/overview-open"
+    printf 'hide\n' >>"$SW_FAKE_BACKEND/overview"
+    printf 'ok\n'
+    ;;
+  workspaceOverviewCloseIfOpen)
+    if [[ -e $SW_FAKE_BACKEND/overview-open ]]; then
+      rm -f "$SW_FAKE_BACKEND/overview-open"
+      printf 'dismiss\n' >>"$SW_FAKE_BACKEND/overview"
+      printf 'closed\n'
+    else
+      printf 'not-open\n'
+    fi
+    ;;
   *) exit 2 ;;
 esac
-printf 'ok\n'
 SH
 cat >"$root/bin/Hyprland" <<'SH'
 #!/usr/bin/env bash
@@ -76,7 +92,7 @@ expect_fail() { if "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; e
 expect_exit() { local wanted=$1; shift; set +e; "$@" >/dev/null 2>&1; local actual=$?; set -e; [[ $actual == "$wanted" ]] || { echo "expected exit $wanted, got $actual: $*" >&2; exit 1; }; }
 json_assert() { python -c "import json,sys;j=json.load(sys.stdin);$1"; }
 
-"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.1'
+"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.2'
 SYNAPSE_WORKSPACES_HYPRCTL=/nonexistent "$binary" status --format json \
   | json_assert 'assert j["schema"]=="synapse.workspaces.status/v1" and j["backendAvailable"] is False and j["baseCount"]==4'
 plan=$($binary plan ensure-bases --format json)
@@ -144,8 +160,11 @@ $binary apply remove-child --id b2-c2 --revision 4 --confirm remove-child:b2-c2:
 
 $binary navigate up --format json | json_assert 'assert j["changed"] is False and j["reason"]=="boundary"'
 $binary overview show --format json | json_assert 'assert j["action"]=="overview" and j["state"]=="visible"'
+$binary overview dismiss --format json | json_assert 'assert j["state"]=="hidden" and j["changed"] is True'
+expect_exit 1 "$binary" overview dismiss --format json
+$binary overview show --format json >/dev/null
 $binary overview hide --format json | json_assert 'assert j["state"]=="hidden"'
-printf 'show\nhide\n' | cmp - "$root/backend/overview"
+printf 'show\ndismiss\nshow\nhide\n' | cmp - "$root/backend/overview"
 SYNAPSE_WORKSPACES_QS=/nonexistent expect_exit 3 "$binary" overview show
 expect_fail "$binary" activate base:5
 expect_fail "$binary" status --format yaml

@@ -88,6 +88,7 @@ int sw_backend_dispatch_workspace(const char *workspace);
 int sw_backend_reload(void);
 int sw_backend_verify(const char *path);
 int sw_backend_overview(bool show);
+int sw_backend_overview_dismiss(void);
 const sw_workspace_observation *sw_backend_find(const sw_backend_snapshot *snapshot,
                                                 const char *workspace);
 int sw_run_capture(char *const argv[], char **output, size_t *size_out, int timeout_ms);

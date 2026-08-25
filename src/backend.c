@@ -274,18 +274,25 @@ int sw_backend_verify(const char *path) {
     return hyprctl_simple(arguments);
 }
 
-int sw_backend_overview(bool show) {
+static int quickshell_ipc(const char *method, char **output, size_t *size) {
     const char *command = quickshell_command();
-    if (!command) {
+    if (!command || !method || !output || !size) {
         errno = EINVAL;
         return -1;
     }
-    char *method = show ? "workspaceOverview" : "workspaceOverviewClose";
     char *arguments[] = {(char *)command, "-c", "synapse", "ipc", "call",
-                         "synapse", method, NULL};
+                         "synapse", (char *)method, NULL};
+    return sw_run_capture(arguments, output, size, 2000);
+}
+
+int sw_backend_overview(bool show) {
     char *output = NULL;
     size_t size = 0;
-    if (sw_run_capture(arguments, &output, &size, 2000) != 0) return -1;
+    if (quickshell_ipc(show ? "workspaceOverview" : "workspaceOverviewClose",
+                       &output, &size) != 0) {
+        free(output);
+        return -1;
+    }
     bool accepted = (size == 2 && memcmp(output, "ok", 2) == 0)
         || (size == 3 && memcmp(output, "ok\n", 3) == 0);
     free(output);
@@ -294,6 +301,24 @@ int sw_backend_overview(bool show) {
         return -1;
     }
     return 0;
+}
+
+int sw_backend_overview_dismiss(void) {
+    char *output = NULL;
+    size_t size = 0;
+    if (quickshell_ipc("workspaceOverviewCloseIfOpen", &output, &size) != 0) {
+        free(output);
+        return -1;
+    }
+    bool closed = (size == 6 && memcmp(output, "closed", 6) == 0)
+        || (size == 7 && memcmp(output, "closed\n", 7) == 0);
+    bool not_open = (size == 8 && memcmp(output, "not-open", 8) == 0)
+        || (size == 9 && memcmp(output, "not-open\n", 9) == 0);
+    free(output);
+    if (closed) return 1;
+    if (not_open) return 0;
+    errno = EIO;
+    return -1;
 }
 
 const sw_workspace_observation *sw_backend_find(const sw_backend_snapshot *snapshot,

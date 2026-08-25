@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.2
+
+- Add an atomic overview `dismiss` action that reports whether an open overview
+  was actually closed.
+- Let gesture brokers close the overview before revealing another surface.
+
 ## 0.1.0-alpha.1
 
 - Add the independent C17 workspace topology authority.
