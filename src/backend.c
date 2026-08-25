@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define _POSIX_C_SOURCE 200809L
+
+#include "workspaces_internal.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <json-c/json.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static int64_t monotonic_ms(void) {
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) return -1;
+    return (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+
+int sw_run_capture(char *const argv[], char **output, size_t *size_out, int timeout_ms) {
+    if (!argv || !argv[0] || !output || !size_out || timeout_ms < 1 || timeout_ms > 10000) {
+        errno = EINVAL;
+        return -1;
+    }
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return -1;
+    if (fcntl(pipefd[0], F_SETFD, FD_CLOEXEC) != 0
+        || fcntl(pipefd[1], F_SETFD, FD_CLOEXEC) != 0) {
+        int saved = errno;
+        close(pipefd[0]); close(pipefd[1]); errno = saved;
+        return -1;
+    }
+    pid_t child = fork();
+    if (child < 0) {
+        int saved = errno;
+        close(pipefd[0]); close(pipefd[1]); errno = saved;
+        return -1;
+    }
+    if (child == 0) {
+        int nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        (void)dup2(pipefd[1], STDOUT_FILENO);
+        if (nullfd >= 0) (void)dup2(nullfd, STDERR_FILENO);
+        close(pipefd[0]); close(pipefd[1]);
+        if (nullfd > STDERR_FILENO) close(nullfd);
+        if (strchr(argv[0], '/')) execv(argv[0], argv);
+        else execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    int flags = fcntl(pipefd[0], F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+    char *data = malloc(4096);
+    if (!data) {
+        close(pipefd[0]); kill(child, SIGKILL); (void)waitpid(child, NULL, 0);
+        return -1;
+    }
+    size_t used = 0, capacity = 4095;
+    bool eof = false;
+    bool child_done = false;
+    int status = 0;
+    int64_t started = monotonic_ms();
+    for (;;) {
+        if (!eof) {
+            struct pollfd descriptor = {.fd = pipefd[0], .events = POLLIN | POLLHUP};
+            (void)poll(&descriptor, 1, 20);
+            for (;;) {
+                if (used == capacity) {
+                    if (capacity >= SW_CAPTURE_MAX) {
+                        errno = EFBIG;
+                        goto fail;
+                    }
+                    size_t next = capacity * 2 + 1;
+                    if (next > SW_CAPTURE_MAX) next = SW_CAPTURE_MAX;
+                    char *grown = realloc(data, next + 1);
+                    if (!grown) goto fail;
+                    data = grown; capacity = next;
+                }
+                ssize_t count = read(pipefd[0], data + used, capacity - used);
+                if (count > 0) { used += (size_t)count; continue; }
+                if (count == 0) eof = true;
+                else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) goto fail;
+                break;
+            }
+        }
+        if (!child_done) {
+            pid_t result = waitpid(child, &status, WNOHANG);
+            if (result == child) child_done = true;
+            else if (result < 0) goto fail_no_child;
+        }
+        if (child_done && eof) break;
+        int64_t now = monotonic_ms();
+        if (started < 0 || now < 0 || now - started > timeout_ms) {
+            errno = ETIMEDOUT;
+            goto fail;
+        }
+    }
+    close(pipefd[0]);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        free(data);
+        errno = EIO;
+        return -1;
+    }
+    data[used] = '\0';
+    *output = data;
+    *size_out = used;
+    return 0;
+
+fail:
+    {
+        int saved = errno;
+        kill(child, SIGKILL);
+        (void)waitpid(child, NULL, 0);
+        close(pipefd[0]);
+        free(data);
+        errno = saved;
+        return -1;
+    }
+fail_no_child:
+    {
+        int saved = errno;
+        close(pipefd[0]);
+        free(data);
+        errno = saved;
+        return -1;
+    }
+}
+
+static const char *hyprctl_command(void) {
+    const char *value = getenv("SYNAPSE_WORKSPACES_HYPRCTL");
+    if (!value || !*value) return "hyprctl";
+    if (value[0] != '/' || strlen(value) >= SYNAPSE_PATH_MAX) return NULL;
+    return value;
+}
+
+static const char *hyprland_command(void) {
+    const char *value = getenv("SYNAPSE_WORKSPACES_HYPRLAND");
+    if (!value || !*value) return "Hyprland";
+    if (value[0] != '/' || strlen(value) >= SYNAPSE_PATH_MAX) return NULL;
+    return value;
+}
+
+static const char *quickshell_command(void) {
+    const char *value = getenv("SYNAPSE_WORKSPACES_QS");
+    if (!value || !*value) return "qs";
+    if (value[0] != '/' || strlen(value) >= SYNAPSE_PATH_MAX) return NULL;
+    return value;
+}
+
+static json_object *parse_json(const char *data, size_t size) {
+    json_tokener *tokener = json_tokener_new();
+    if (!tokener) return NULL;
+    json_object *root = json_tokener_parse_ex(tokener, data, (int)size);
+    enum json_tokener_error error = json_tokener_get_error(tokener);
+    json_tokener_free(tokener);
+    if (!root || error != json_tokener_success) {
+        if (root) json_object_put(root);
+        return NULL;
+    }
+    return root;
+}
+
+int sw_backend_snapshot_load(sw_backend_snapshot *snapshot) {
+    if (!snapshot) {
+        errno = EINVAL;
+        return -1;
+    }
+    memset(snapshot, 0, sizeof(*snapshot));
+    const char *command = hyprctl_command();
+    if (!command) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *workspace_output = NULL, *monitor_output = NULL;
+    size_t workspace_size = 0, monitor_size = 0;
+    char *workspace_argv[] = {(char *)command, "-j", "workspaces", NULL};
+    char *monitor_argv[] = {(char *)command, "-j", "monitors", NULL};
+    if (sw_run_capture(workspace_argv, &workspace_output, &workspace_size, 2000) != 0
+        || sw_run_capture(monitor_argv, &monitor_output, &monitor_size, 2000) != 0) {
+        free(workspace_output); free(monitor_output);
+        return 0;
+    }
+    json_object *workspaces = parse_json(workspace_output, workspace_size);
+    json_object *monitors = parse_json(monitor_output, monitor_size);
+    free(workspace_output); free(monitor_output);
+    if (!workspaces || !monitors || !json_object_is_type(workspaces, json_type_array)
+        || !json_object_is_type(monitors, json_type_array)) {
+        if (workspaces) json_object_put(workspaces);
+        if (monitors) json_object_put(monitors);
+        return 0;
+    }
+    size_t count = json_object_array_length(workspaces);
+    if (count > SW_OBS_MAX) count = SW_OBS_MAX;
+    for (size_t i = 0; i < count; i++) {
+        json_object *entry = json_object_array_get_idx(workspaces, i);
+        json_object *id = NULL, *name = NULL, *windows = NULL;
+        if (!entry || !json_object_is_type(entry, json_type_object)
+            || !json_object_object_get_ex(entry, "id", &id)
+            || !json_object_is_type(id, json_type_int)
+            || !json_object_object_get_ex(entry, "name", &name)
+            || !json_object_is_type(name, json_type_string)
+            || !json_object_object_get_ex(entry, "windows", &windows)
+            || !json_object_is_type(windows, json_type_int)) continue;
+        const char *name_value = json_object_get_string(name);
+        if (strlen(name_value) > SW_NAME_MAX) continue;
+        sw_workspace_observation *target = &snapshot->workspaces[snapshot->workspace_count++];
+        target->id = json_object_get_int(id);
+        target->windows = json_object_get_int(windows);
+        snprintf(target->name, sizeof(target->name), "%s", name_value);
+    }
+    for (size_t i = 0; i < json_object_array_length(monitors); i++) {
+        json_object *entry = json_object_array_get_idx(monitors, i);
+        json_object *focused = NULL, *active = NULL, *id = NULL, *name = NULL;
+        if (!entry || !json_object_is_type(entry, json_type_object)
+            || !json_object_object_get_ex(entry, "focused", &focused)
+            || !json_object_get_boolean(focused)
+            || !json_object_object_get_ex(entry, "activeWorkspace", &active)
+            || !json_object_is_type(active, json_type_object)
+            || !json_object_object_get_ex(active, "id", &id)
+            || !json_object_object_get_ex(active, "name", &name)
+            || !json_object_is_type(id, json_type_int)
+            || !json_object_is_type(name, json_type_string)) continue;
+        snapshot->current_id = json_object_get_int(id);
+        const char *name_value = json_object_get_string(name);
+        if (strlen(name_value) <= SW_NAME_MAX)
+            snprintf(snapshot->current_name, sizeof(snapshot->current_name), "%s", name_value);
+        break;
+    }
+    snapshot->available = true;
+    json_object_put(workspaces);
+    json_object_put(monitors);
+    return 0;
+}
+
+static int hyprctl_simple(char *const arguments[]) {
+    char *output = NULL;
+    size_t size = 0;
+    int result = sw_run_capture(arguments, &output, &size, 2000);
+    free(output);
+    return result;
+}
+
+int sw_backend_dispatch_workspace(const char *workspace) {
+    const char *command = hyprctl_command();
+    if (!command || !workspace || !*workspace || strlen(workspace) > SW_NAME_MAX + 5) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *arguments[] = {(char *)command, "dispatch", "workspace", (char *)workspace, NULL};
+    return hyprctl_simple(arguments);
+}
+
+int sw_backend_reload(void) {
+    const char *command = hyprctl_command();
+    if (!command) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *arguments[] = {(char *)command, "reload", NULL};
+    return hyprctl_simple(arguments);
+}
+
+int sw_backend_verify(const char *path) {
+    const char *command = hyprland_command();
+    if (!command || !path || path[0] != '/') {
+        errno = EINVAL;
+        return -1;
+    }
+    char *arguments[] = {(char *)command, "--verify-config", "-c", (char *)path, NULL};
+    return hyprctl_simple(arguments);
+}
+
+int sw_backend_overview(bool show) {
+    const char *command = quickshell_command();
+    if (!command) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *method = show ? "workspaceOverview" : "workspaceOverviewClose";
+    char *arguments[] = {(char *)command, "-c", "synapse", "ipc", "call",
+                         "synapse", method, NULL};
+    char *output = NULL;
+    size_t size = 0;
+    if (sw_run_capture(arguments, &output, &size, 2000) != 0) return -1;
+    bool accepted = (size == 2 && memcmp(output, "ok", 2) == 0)
+        || (size == 3 && memcmp(output, "ok\n", 3) == 0);
+    free(output);
+    if (!accepted) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
+const sw_workspace_observation *sw_backend_find(const sw_backend_snapshot *snapshot,
+                                                const char *workspace) {
+    if (!snapshot || !workspace) return NULL;
+    for (size_t i = 0; i < snapshot->workspace_count; i++)
+        if (strcmp(snapshot->workspaces[i].name, workspace) == 0) return &snapshot->workspaces[i];
+    return NULL;
+}
