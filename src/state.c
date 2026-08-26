@@ -371,6 +371,7 @@ int sw_config_render(const sw_topology *topology, char **data_out, size_t *size_
     used += (size_t)count; \
 } while (0)
     APPEND("# Managed by synapse-workspaces. Declarative data only.\n"
+           "exec-once = /usr/bin/synapse-workspaces watch --format json\n\n"
            "gestures {\n"
            "    workspace_swipe_create_new = false\n"
            "}\n\n");

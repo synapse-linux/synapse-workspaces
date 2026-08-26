@@ -15,6 +15,7 @@ application identifiers are not included.
   "schema": "synapse.workspaces.status/v1",
   "revision": 2,
   "backendAvailable": true,
+  "watcherRunning": true,
   "configManaged": true,
   "baseCount": 4,
   "current": {"kind": "child", "base": 2, "childId": "b2-c1"},
@@ -65,6 +66,26 @@ gesture broker avoid revealing another surface on the same gesture. Missing
 provider capability returns exit 3. Successful vertical navigation also reports
 `visualFeedback:true|false`; feedback is best-effort and never turns a completed
 workspace switch into an error.
+
+## `synapse.workspaces.reconcile/v1`
+
+`reconcile` is an idempotent owned-session cleanup action. It reports `changed`,
+`revision`, a bounded reason and, when relevant, the generated child id and base.
+It never reports the stored window reference or raw compositor metadata.
+
+The visible enter plan includes `arm owned close cleanup`; applying that exact
+plan authorizes this one bounded terminal-path cleanup without a second prompt.
+The action changes topology only after all of the following are re-read under
+the topology lock: a dedicated child is authoritative, its exact opaque window
+reference is absent from the bounded clients inventory, the child has no
+windows, and the child is inactive or its recorded parent was successfully
+activated. It then increments the revision and publishes v1 state/config
+atomically. An owned window moved elsewhere or foreign occupancy exits with code
+4 and remains untouched. Backend unavailability exits with code 3.
+
+`watch` holds one user-runtime lock, consumes bounded Hyprland event lines and
+invokes the same reconcile core. Event payloads, including raw addresses, are
+never printed or persisted. `watch --once` exists for deterministic tests.
 
 ## Internal `synapse.workspaces.state/v2`
 

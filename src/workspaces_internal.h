@@ -110,6 +110,7 @@ int sw_make_child(const sw_topology *topology, int base, sw_lifetime lifetime, s
 
 int sw_backend_snapshot_load(sw_backend_snapshot *snapshot);
 int sw_backend_active_window(sw_window_observation *window);
+int sw_backend_window_by_ref(const char *window_ref, sw_window_observation *window);
 int sw_backend_dispatch_workspace(const char *workspace);
 int sw_backend_move_window(const char *address, const char *workspace);
 int sw_backend_focus_window(const char *address);
@@ -120,6 +121,9 @@ int sw_backend_overview(bool show);
 int sw_backend_overview_dismiss(void);
 int sw_backend_transition(const char *direction, const char *kind, int base,
                           const char *child_id);
+int sw_dedicated_reconcile(sw_format format, bool emit_unchanged);
+int sw_watch_run(sw_format format, bool once);
+int sw_watch_status(bool *running);
 const sw_workspace_observation *sw_backend_find(const sw_backend_snapshot *snapshot,
                                                 const char *workspace);
 int sw_run_capture(char *const argv[], char **output, size_t *size_out, int timeout_ms);

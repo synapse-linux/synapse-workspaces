@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.5
+
+- Add idempotent dedicated-session reconciliation after an owned window closes.
+- Add a single-instance bounded Hyprland event watcher with direct Unix-socket I/O.
+- Return to the recorded parent and remove only the owned empty, inactive child.
+- Fail closed when the owned window moved or foreign occupancy remains.
+- Keep raw compositor event payloads and addresses out of JSON and logs.
+
 ## 0.1.0-alpha.4
 
 - Add guarded dedicated fullscreen enter/exit over an ephemeral vertical child.

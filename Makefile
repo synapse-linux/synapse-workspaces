@@ -25,7 +25,7 @@ LDFLAGS ?=
 LDLIBS ?=
 
 TARGET = $(BUILD_DIR)/synapse-workspaces
-SOURCES = src/main.c src/state.c src/backend.c
+SOURCES = src/main.c src/state.c src/backend.c src/reconcile.c src/watch.c
 OBJECTS = $(SOURCES:src/%.c=$(BUILD_DIR)/%.o)
 
 .PHONY: all clean test install

@@ -27,6 +27,19 @@ print(json.dumps([{'focused':True,'activeWorkspace':{'id':match['id'],'name':mat
 PY
     ;;
   '-j activewindow') cat "$SW_FAKE_BACKEND/activewindow.json" ;;
+  '-j clients')
+    if [[ -e $SW_FAKE_BACKEND/clients-malformed ]]; then printf '{bad\n'
+    elif [[ -e $SW_FAKE_BACKEND/clients-duplicate ]]; then python - "$SW_FAKE_BACKEND/activewindow.json" <<'PY'
+import json,sys
+value=json.load(open(sys.argv[1])); print(json.dumps([value,value]))
+PY
+    elif [[ -e $SW_FAKE_BACKEND/window-closed ]]; then printf '[]\n'
+    else python - "$SW_FAKE_BACKEND/activewindow.json" <<'PY'
+import json,sys
+value=json.load(open(sys.argv[1])); print(json.dumps([value] if value.get('address') else []))
+PY
+    fi
+    ;;
   'dispatch workspace')
     target=${3:?target}
     python - "$SW_FAKE_BACKEND/workspaces.json" "$SW_FAKE_BACKEND/current" "$target" <<'PY'
@@ -148,7 +161,7 @@ expect_fail() { if "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; e
 expect_exit() { local wanted=$1; shift; set +e; "$@" >/dev/null 2>&1; local actual=$?; set -e; [[ $actual == "$wanted" ]] || { echo "expected exit $wanted, got $actual: $*" >&2; exit 1; }; }
 json_assert() { python -c "import json,sys;j=json.load(sys.stdin);$1"; }
 
-"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.4'
+"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.5'
 SYNAPSE_WORKSPACES_HYPRCTL=/nonexistent "$binary" status --format json \
   | json_assert 'assert j["schema"]=="synapse.workspaces.status/v1" and j["backendAvailable"] is False and j["baseCount"]==4'
 plan=$($binary plan ensure-bases --format json)
@@ -162,6 +175,7 @@ printf '%s' "$apply" | json_assert 'assert j["schema"]=="synapse.workspaces.appl
 [[ $(stat -c %a "$SYNAPSE_WORKSPACES_STATE.lock") == 600 ]]
 for n in 1 2 3 4; do grep -Fqx "workspace = $n, persistent:true" "$SYNAPSE_WORKSPACES_CONFIG"; done
 grep -Fq 'workspace_swipe_create_new = false' "$SYNAPSE_WORKSPACES_CONFIG"
+grep -Fqx 'exec-once = /usr/bin/synapse-workspaces watch --format json' "$SYNAPSE_WORKSPACES_CONFIG"
 status=$($binary status --format json)
 printf '%s' "$status" | json_assert 'assert j["revision"]==1 and j["backendAvailable"] is True and j["configManaged"] is True and [x["id"] for x in j["bases"]]==[1,2,3,4]'
 
@@ -227,7 +241,7 @@ cat >"$root/backend/activewindow.json" <<'JSON'
 {"address":"0xabc123","mapped":true,"hidden":false,"pinned":false,"workspace":{"id":1,"name":"1"},"pid":4242,"fullscreen":0,"fullscreenClient":0,"stableId":"stable-test-1"}
 JSON
 dedicated_plan=$($binary plan dedicated-fullscreen --format json)
-printf '%s' "$dedicated_plan" | json_assert 'assert j["ready"] is True and j["action"]=="dedicated-fullscreen" and j["operation"]=="enter" and j["base"]==1 and j["childId"]=="b1-c3" and j["lifetime"]=="ephemeral" and j["source"]=="base:1" and j["target"]=="b1-c3" and j["windowRef"].startswith("w-") and j["confirmation"]=="dedicated-fullscreen:enter:"+j["windowRef"]+":b1-c3:r5" and not any(k in j for k in ("address","pid","title","class","appId"))'
+printf '%s' "$dedicated_plan" | json_assert 'assert j["ready"] is True and j["action"]=="dedicated-fullscreen" and j["operation"]=="enter" and j["base"]==1 and j["childId"]=="b1-c3" and j["lifetime"]=="ephemeral" and j["source"]=="base:1" and j["target"]=="b1-c3" and j["windowRef"].startswith("w-") and j["confirmation"]=="dedicated-fullscreen:enter:"+j["windowRef"]+":b1-c3:r5" and "arm owned close cleanup" in j["effects"] and not any(k in j for k in ("address","pid","title","class","appId"))'
 window_ref=$(printf '%s' "$dedicated_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
 dedicated_confirm="dedicated-fullscreen:enter:${window_ref}:b1-c3:r5"
 cp "$root/backend/activewindow.json" "$root/backend/activewindow.good"
@@ -277,6 +291,143 @@ import json,sys
 window=json.load(open(sys.argv[1])); assert window['workspace']=={'id':1,'name':'1'} and window['fullscreen']==0
 PY
 ! grep -Fq 'synapse-child' "$SYNAPSE_WORKSPACES_CONFIG"
+$binary reconcile --format json \
+  | json_assert 'assert j=={"schema":"synapse.workspaces.reconcile/v1","action":"reconcile-dedicated","changed":False,"revision":7,"reason":"no-session"}'
+
+close_plan=$($binary plan dedicated-fullscreen --format json)
+close_ref=$(printf '%s' "$close_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+close_confirm="dedicated-fullscreen:enter:${close_ref}:b1-c4:r7"
+$binary apply dedicated-fullscreen --window-ref "$close_ref" --revision 7 \
+  --confirm "$close_confirm" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==8'
+python - "$root/backend/workspaces.json" <<'PY'
+import json,sys
+path=sys.argv[1]; items=json.load(open(path))
+for item in items:
+    if item['name']=='synapse-child-b1-c4': item['windows']=0
+open(path,'w').write(json.dumps(items))
+PY
+touch "$root/backend/window-closed"
+cleanup=$($binary reconcile --format json)
+printf '%s' "$cleanup" | json_assert 'assert j["changed"] is True and j["revision"]==9 and j["base"]==1 and j["childId"]=="b1-c4" and j["reason"]=="window-closed" and not any(k in j for k in ("windowRef","address","pid","title","class","appId"))'
+[[ $(cat "$root/backend/current") == 1 ]]
+python - "$SYNAPSE_WORKSPACES_STATE" <<'PY'
+import json,sys
+state=json.load(open(sys.argv[1])); assert state['schema']=='synapse.workspaces.state/v1' and state['revision']==9 and state['children']==[]
+PY
+
+python - "$root/backend/workspaces.json" "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,window_path=sys.argv[1:]
+items=[x for x in json.load(open(workspaces)) if not x['name'].startswith('synapse-child-')]
+for item in items: item['windows']=1 if item['name']=='1' else item['windows']
+window=json.load(open(window_path)); window['workspace']={'id':1,'name':'1'}; window['fullscreen']=0; window['fullscreenClient']=0
+open(workspaces,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
+PY
+rm "$root/backend/window-closed"
+watch_plan=$($binary plan dedicated-fullscreen --format json)
+watch_ref=$(printf '%s' "$watch_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+watch_confirm="dedicated-fullscreen:enter:${watch_ref}:b1-c5:r9"
+$binary apply dedicated-fullscreen --window-ref "$watch_ref" --revision 9 \
+  --confirm "$watch_confirm" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==10'
+mkfifo "$root/events"
+SYNAPSE_WORKSPACES_EVENT_STREAM="$root/events" \
+SYNAPSE_WORKSPACES_WATCH_LOCK="$root/watch.lock" \
+  "$binary" watch --once --format json >"$root/watch.out" &
+watch_pid=$!
+sleep 0.05
+SYNAPSE_WORKSPACES_WATCH_LOCK="$root/watch.lock" "$binary" status --format json \
+  | json_assert 'assert j["watcherRunning"] is True'
+python - "$root/backend/workspaces.json" <<'PY'
+import json,sys
+path=sys.argv[1]; items=json.load(open(path))
+for item in items:
+    if item['name']=='synapse-child-b1-c5': item['windows']=0
+open(path,'w').write(json.dumps(items))
+PY
+touch "$root/backend/window-closed"
+printf 'closewindow>>0xabc123\n' >"$root/events"
+wait "$watch_pid"
+python - "$root/watch.out" <<'PY'
+import json,sys
+items=[json.loads(x) for x in open(sys.argv[1]) if x.strip()]
+assert any(x['schema']=='synapse.workspaces.reconcile/v1' and x['changed'] is True and x['revision']==11 and x['reason']=='window-closed' for x in items)
+assert all('0x' not in json.dumps(x) and not any(k in x for k in ('windowRef','address','pid','title','class','appId')) for x in items)
+PY
+[[ $(stat -c %a "$root/watch.lock") == 600 ]]
+SYNAPSE_WORKSPACES_WATCH_LOCK="$root/watch.lock" "$binary" status --format json \
+  | json_assert 'assert j["watcherRunning"] is False and j["revision"]==11 and j["childCount"]==0 and j["current"]=={"kind":"base","base":1}'
+
+python - "$root/backend/workspaces.json" "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,window_path=sys.argv[1:]
+items=[x for x in json.load(open(workspaces)) if not x['name'].startswith('synapse-child-')]
+for item in items: item['windows']=1 if item['name']=='1' else item['windows']
+window=json.load(open(window_path)); window['workspace']={'id':1,'name':'1'}; window['fullscreen']=0; window['fullscreenClient']=0
+open(workspaces,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
+PY
+rm "$root/backend/window-closed"
+occupied_plan=$($binary plan dedicated-fullscreen --format json)
+occupied_ref=$(printf '%s' "$occupied_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+occupied_confirm="dedicated-fullscreen:enter:${occupied_ref}:b1-c6:r11"
+$binary apply dedicated-fullscreen --window-ref "$occupied_ref" --revision 11 \
+  --confirm "$occupied_confirm" --format json >/dev/null
+SYNAPSE_WORKSPACES_HYPRCTL=/nonexistent expect_exit 3 "$binary" reconcile --format json
+touch "$root/backend/clients-malformed"
+expect_exit 3 "$binary" reconcile --format json
+rm "$root/backend/clients-malformed"
+touch "$root/backend/clients-duplicate"
+expect_exit 3 "$binary" reconcile --format json
+rm "$root/backend/clients-duplicate"
+$binary reconcile --format json \
+  | json_assert 'assert j["changed"] is False and j["revision"]==12 and j["childId"]=="b1-c6" and j["reason"]=="session-active"'
+python - "$root/backend/workspaces.json" "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,window_path=sys.argv[1:]; items=json.load(open(workspaces)); window=json.load(open(window_path))
+for item in items:
+    if item['name']=='synapse-child-b1-c6': item['windows']=0
+    if item['name']=='1': item['windows']=1
+window['workspace']={'id':1,'name':'1'}
+open(workspaces,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
+PY
+set +e
+moved=$($binary reconcile --format json)
+moved_rc=$?
+set -e
+[[ $moved_rc == 4 ]]
+printf '%s' "$moved" | json_assert 'assert j["changed"] is False and j["revision"]==12 and j["reason"]=="owned-window-moved"'
+touch "$root/backend/window-closed"
+python - "$root/backend/workspaces.json" <<'PY'
+import json,sys
+path=sys.argv[1]; items=json.load(open(path))
+for item in items:
+    if item['name']=='synapse-child-b1-c6': item['windows']=1
+open(path,'w').write(json.dumps(items))
+PY
+set +e
+foreign=$($binary reconcile --format json)
+foreign_rc=$?
+set -e
+[[ $foreign_rc == 4 ]]
+printf '%s' "$foreign" | json_assert 'assert j["changed"] is False and j["revision"]==12 and j["reason"]=="foreign-occupancy"'
+rm "$root/backend/window-closed"
+python - "$root/backend/workspaces.json" "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,window_path=sys.argv[1:]; items=json.load(open(workspaces)); window=json.load(open(window_path)); child=next(x for x in items if x['name']=='synapse-child-b1-c6')
+for item in items:
+    if item['name']=='1': item['windows']=0
+window['workspace']={'id':child['id'],'name':child['name']}; window['fullscreen']=2; window['fullscreenClient']=2
+open(workspaces,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
+open(sys.argv[1].rsplit('/',1)[0]+'/current','w').write('synapse-child-b1-c6\n')
+PY
+occupied_exit=$($binary plan dedicated-fullscreen --format json)
+occupied_exit_confirm="dedicated-fullscreen:exit:${occupied_ref}:b1-c6:r12"
+$binary apply dedicated-fullscreen --window-ref "$occupied_ref" --revision 12 \
+  --confirm "$occupied_exit_confirm" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==13'
+expect_exit 2 "$binary" status --once
+expect_exit 2 "$binary" reconcile --once
 
 $binary navigate up --format json | json_assert 'assert j["changed"] is False and j["reason"]=="boundary"'
 $binary overview show --format json | json_assert 'assert j["action"]=="overview" and j["state"]=="visible"'

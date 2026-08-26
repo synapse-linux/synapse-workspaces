@@ -38,6 +38,8 @@ synapse-workspaces apply dedicated-fullscreen \
   --window-ref w-0123456789abcdef --revision 5 \
   --confirm dedicated-fullscreen:enter:w-0123456789abcdef:b1-c3:r5 \
   --format json
+synapse-workspaces reconcile --format json
+synapse-workspaces watch --format json
 ```
 
 Topology mutations use revision-checked plan/apply. Focus navigation is a
@@ -60,9 +62,9 @@ $XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf
 
 Both are mode `0600`, published atomically and protected by a process lock.
 The generated fragment keeps bases 1–4 persistent, disables gesture-created
-horizontal workspaces and includes persistent rules only for validated
-persistent child identities. Hyprland configuration is verified before
-publication and restored if reload fails.
+horizontal workspaces, starts one lock-protected event watcher and includes
+persistent rules only for validated persistent child identities. Hyprland
+configuration is verified before publication and restored if reload fails.
 
 `status` still works without a graphical session. In that case it reports
 `backendAvailable:false` while returning the durable topology.
@@ -75,13 +77,21 @@ publication and restored if reload fails.
 - generated child ids and workspace names only;
 - 64 KiB topology-state input;
 - 256 KiB backend output;
-- 2 second Hyprland subprocess timeout.
+- 2 second Hyprland subprocess timeout;
+- 4 KiB maximum compositor event line;
+- one watcher per graphical runtime, with bounded reconnect delay.
 
-## Alpha 4 boundary
+## Alpha 5 boundary
 
-Alpha 4 adds revision- and active-window-checked dedicated fullscreen. Entering
+Dedicated fullscreen remains revision- and active-window-checked. Entering
 creates one ephemeral vertical child from a base, moves the exact active normal
 window there and sets compositor fullscreen. Invoking the same contract from
 that managed child restores the same window to its base and removes the empty
 child. Only one dedicated session is allowed; titles never enter commands or
-JSON. Automatic cleanup after an application closes remains future work.
+JSON.
+
+Alpha 5 adds close recovery. A foreground C watcher consumes Hyprland's bounded
+Unix-socket event stream without logging its payloads. After the owned window is
+confirmed absent, `reconcile` activates the recorded parent when needed and
+removes only the owned empty, inactive child. A moved owned window or foreign
+occupancy is retained for review rather than guessed away.

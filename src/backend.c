@@ -206,30 +206,17 @@ static int window_ref_build(const char *address, int64_t pid, const char *stable
     return 0;
 }
 
-int sw_backend_active_window(sw_window_observation *window) {
-    if (!window) {
-        errno = EINVAL;
-        return -1;
-    }
+static bool valid_window_ref(const char *value) {
+    if (!value || strlen(value) != 18 || strncmp(value, "w-", 2) != 0) return false;
+    for (size_t i = 2; i < 18; i++)
+        if (!((value[i] >= '0' && value[i] <= '9')
+              || (value[i] >= 'a' && value[i] <= 'f'))) return false;
+    return true;
+}
+
+static bool window_from_json(json_object *root, sw_window_observation *window) {
+    if (!root || !window || !json_object_is_type(root, json_type_object)) return false;
     memset(window, 0, sizeof(*window));
-    const char *command = hyprctl_command();
-    if (!command) {
-        errno = EINVAL;
-        return -1;
-    }
-    char *output = NULL;
-    size_t size = 0;
-    char *arguments[] = {(char *)command, "-j", "activewindow", NULL};
-    if (sw_run_capture(arguments, &output, &size, 2000) != 0) {
-        free(output);
-        return 0;
-    }
-    json_object *root = parse_json(output, size);
-    free(output);
-    if (!root || !json_object_is_type(root, json_type_object)) {
-        if (root) json_object_put(root);
-        return 0;
-    }
     json_object *address = NULL, *mapped = NULL, *hidden = NULL, *pinned = NULL,
                 *workspace = NULL, *workspace_id = NULL, *workspace_name = NULL,
                 *pid = NULL, *fullscreen = NULL, *fullscreen_client = NULL,
@@ -266,22 +253,78 @@ int sw_backend_active_window(sw_window_observation *window) {
             || strlen(json_object_get_string(stable_id)) > SW_STABLE_ID_MAX) ok = false;
         else stable_value = json_object_get_string(stable_id);
     }
-    if (ok) {
-        snprintf(window->address, sizeof(window->address), "%s",
-                 json_object_get_string(address));
-        snprintf(window->workspace, sizeof(window->workspace), "%s",
-                 json_object_get_string(workspace_name));
-        snprintf(window->stable_id, sizeof(window->stable_id), "%s", stable_value);
-        window->mapped = json_object_get_boolean(mapped);
-        window->hidden = json_object_get_boolean(hidden);
-        window->pinned = json_object_get_boolean(pinned);
-        window->workspace_id = json_object_get_int(workspace_id);
-        window->pid = json_object_get_int64(pid);
-        window->fullscreen = json_object_get_int(fullscreen);
-        window->fullscreen_client = json_object_get_int(fullscreen_client);
-        if (window_ref_build(window->address, window->pid, window->stable_id,
-                             window->ref, sizeof(window->ref)) == 0)
-            window->available = true;
+    if (!ok) return false;
+    snprintf(window->address, sizeof(window->address), "%s", json_object_get_string(address));
+    snprintf(window->workspace, sizeof(window->workspace), "%s",
+             json_object_get_string(workspace_name));
+    snprintf(window->stable_id, sizeof(window->stable_id), "%s", stable_value);
+    window->mapped = json_object_get_boolean(mapped);
+    window->hidden = json_object_get_boolean(hidden);
+    window->pinned = json_object_get_boolean(pinned);
+    window->workspace_id = json_object_get_int(workspace_id);
+    window->pid = json_object_get_int64(pid);
+    window->fullscreen = json_object_get_int(fullscreen);
+    window->fullscreen_client = json_object_get_int(fullscreen_client);
+    if (window_ref_build(window->address, window->pid, window->stable_id,
+                         window->ref, sizeof(window->ref)) != 0) return false;
+    window->available = true;
+    return true;
+}
+
+int sw_backend_active_window(sw_window_observation *window) {
+    if (!window) { errno = EINVAL; return -1; }
+    memset(window, 0, sizeof(*window));
+    const char *command = hyprctl_command();
+    if (!command) { errno = EINVAL; return -1; }
+    char *output = NULL;
+    size_t size = 0;
+    char *arguments[] = {(char *)command, "-j", "activewindow", NULL};
+    if (sw_run_capture(arguments, &output, &size, 2000) != 0) {
+        free(output);
+        return 0;
+    }
+    json_object *root = parse_json(output, size);
+    free(output);
+    if (root) (void)window_from_json(root, window);
+    if (root) json_object_put(root);
+    return 0;
+}
+
+int sw_backend_window_by_ref(const char *window_ref, sw_window_observation *window) {
+    if (!valid_window_ref(window_ref) || !window) { errno = EINVAL; return -1; }
+    memset(window, 0, sizeof(*window));
+    const char *command = hyprctl_command();
+    if (!command) { errno = EINVAL; return -1; }
+    char *output = NULL;
+    size_t size = 0;
+    char *arguments[] = {(char *)command, "-j", "clients", NULL};
+    if (sw_run_capture(arguments, &output, &size, 2000) != 0) {
+        free(output);
+        return -1;
+    }
+    json_object *root = parse_json(output, size);
+    free(output);
+    if (!root || !json_object_is_type(root, json_type_array)) {
+        if (root) json_object_put(root);
+        errno = EPROTO;
+        return -1;
+    }
+    bool found = false;
+    for (size_t i = 0; i < json_object_array_length(root); i++) {
+        sw_window_observation candidate;
+        if (!window_from_json(json_object_array_get_idx(root, i), &candidate)) {
+            json_object_put(root);
+            errno = EPROTO;
+            return -1;
+        }
+        if (strcmp(candidate.ref, window_ref) != 0) continue;
+        if (found) {
+            json_object_put(root);
+            errno = EEXIST;
+            return -1;
+        }
+        *window = candidate;
+        found = true;
     }
     json_object_put(root);
     return 0;
@@ -317,7 +360,7 @@ int sw_backend_snapshot_load(sw_backend_snapshot *snapshot) {
         return 0;
     }
     size_t count = json_object_array_length(workspaces);
-    if (count > SW_OBS_MAX) count = SW_OBS_MAX;
+    if (count > SW_OBS_MAX) goto invalid_snapshot;
     for (size_t i = 0; i < count; i++) {
         json_object *entry = json_object_array_get_idx(workspaces, i);
         json_object *id = NULL, *name = NULL, *windows = NULL;
@@ -327,33 +370,48 @@ int sw_backend_snapshot_load(sw_backend_snapshot *snapshot) {
             || !json_object_object_get_ex(entry, "name", &name)
             || !json_object_is_type(name, json_type_string)
             || !json_object_object_get_ex(entry, "windows", &windows)
-            || !json_object_is_type(windows, json_type_int)) continue;
+            || !json_object_is_type(windows, json_type_int)
+            || json_object_get_int(windows) < 0) goto invalid_snapshot;
         const char *name_value = json_object_get_string(name);
-        if (strlen(name_value) > SW_NAME_MAX) continue;
+        if (strlen(name_value) > SW_NAME_MAX) goto invalid_snapshot;
+        for (size_t j = 0; j < snapshot->workspace_count; j++)
+            if (strcmp(snapshot->workspaces[j].name, name_value) == 0)
+                goto invalid_snapshot;
         sw_workspace_observation *target = &snapshot->workspaces[snapshot->workspace_count++];
         target->id = json_object_get_int(id);
         target->windows = json_object_get_int(windows);
         snprintf(target->name, sizeof(target->name), "%s", name_value);
     }
+    bool found_focused = false;
     for (size_t i = 0; i < json_object_array_length(monitors); i++) {
         json_object *entry = json_object_array_get_idx(monitors, i);
         json_object *focused = NULL, *active = NULL, *id = NULL, *name = NULL;
         if (!entry || !json_object_is_type(entry, json_type_object)
             || !json_object_object_get_ex(entry, "focused", &focused)
-            || !json_object_get_boolean(focused)
-            || !json_object_object_get_ex(entry, "activeWorkspace", &active)
+            || !json_object_is_type(focused, json_type_boolean)) goto invalid_snapshot;
+        if (!json_object_get_boolean(focused)) continue;
+        if (found_focused || !json_object_object_get_ex(entry, "activeWorkspace", &active)
             || !json_object_is_type(active, json_type_object)
             || !json_object_object_get_ex(active, "id", &id)
             || !json_object_object_get_ex(active, "name", &name)
             || !json_object_is_type(id, json_type_int)
-            || !json_object_is_type(name, json_type_string)) continue;
+            || !json_object_is_type(name, json_type_string)
+            || strlen(json_object_get_string(name)) > SW_NAME_MAX)
+            goto invalid_snapshot;
         snapshot->current_id = json_object_get_int(id);
-        const char *name_value = json_object_get_string(name);
-        if (strlen(name_value) <= SW_NAME_MAX)
-            snprintf(snapshot->current_name, sizeof(snapshot->current_name), "%s", name_value);
-        break;
+        snprintf(snapshot->current_name, sizeof(snapshot->current_name), "%s",
+                 json_object_get_string(name));
+        found_focused = true;
     }
+    if (!found_focused || !sw_backend_find(snapshot, snapshot->current_name))
+        goto invalid_snapshot;
     snapshot->available = true;
+    json_object_put(workspaces);
+    json_object_put(monitors);
+    return 0;
+
+invalid_snapshot:
+    memset(snapshot, 0, sizeof(*snapshot));
     json_object_put(workspaces);
     json_object_put(monitors);
     return 0;
