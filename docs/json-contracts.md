@@ -28,6 +28,7 @@ application identifiers are not included.
   ],
   "childCount": 1,
   "dedicatedFullscreen": {"active": false},
+  "dedicatedFullscreens": [],
   "limits": {"bases": 4, "childrenTotal": 32, "childrenPerBase": 8}
 }
 ```
@@ -42,8 +43,15 @@ is active, occupied, or cannot be observed safely.
 A dedicated-fullscreen plan reports `operation` (`enter` or `exit`), an opaque
 bounded `windowRef`, the generated child and semantic source/target. Enter is
 ready only for one mapped, unpinned, non-fullscreen active normal window on a
-base. Exit is ready only when that exact window is the sole fullscreen window
-in the broker-owned dedicated child. Only one such child may exist.
+base. Other dedicated sessions do not block it. Exit is ready only when the
+current child is dedicated and its exact owned window is the sole fullscreen
+window there. Multiple sessions may coexist across or within bases up to the
+ordinary child limits; each plan still affects exactly one session.
+
+`status` retains the legacy `dedicatedFullscreen` summary for zero or one
+session. With multiple sessions it reports `{"active":true,"count":N}`. The
+additive `dedicatedFullscreens` array always provides bounded semantic
+`base`/`childId` pairs and never includes window references.
 
 ## `synapse.workspaces.apply/v1`
 
@@ -70,30 +78,35 @@ workspace switch into an error.
 ## `synapse.workspaces.reconcile/v1`
 
 `reconcile` is an idempotent owned-session cleanup action. It reports `changed`,
-`revision`, a bounded reason and, when relevant, the generated child id and base.
-It never reports the stored window reference or raw compositor metadata.
+`revision`, a bounded reason and, when one session is relevant, the generated
+child id and base. For multi-session inspection it adds bounded `sessionCount`
+and `cleanedCount`; it never reports stored window references or raw compositor
+metadata.
 
 The visible enter plan includes `arm owned close cleanup`; applying that exact
 plan authorizes this one bounded terminal-path cleanup without a second prompt.
 The action changes topology only after all of the following are re-read under
-the topology lock: a dedicated child is authoritative, its exact opaque window
-reference is absent from the bounded clients inventory, the child has no
-windows, and the child is inactive or its recorded parent was successfully
-activated. It then increments the revision and publishes v1 state/config
-atomically. An owned window moved elsewhere or foreign occupancy exits with code
-4 and remains untouched. Backend unavailability exits with code 3.
+the topology lock for each candidate: the dedicated child is authoritative,
+its exact opaque window reference is absent from the bounded clients inventory,
+the child has no windows, and the child is inactive or its recorded parent was
+successfully activated. Independently safe closed sessions are removed in one
+atomic revision. An owned window moved elsewhere or foreign occupancy remains
+untouched and does not block a different verified-safe session. Backend
+unavailability exits with code 3 before topology mutation.
 
 `watch` holds one user-runtime lock, consumes bounded Hyprland event lines and
 invokes the same reconcile core. Event payloads, including raw addresses, are
 never printed or persisted. `watch --once` exists for deterministic tests.
 
-## Internal `synapse.workspaces.state/v2`
+## Internal `synapse.workspaces.state/v1`–`v3`
 
 The protected state file contains a revision, next generated ordinal and at
 most 32 child records. Each child has a purpose. A dedicated-fullscreen child
-is ephemeral and carries only an opaque window reference; raw addresses, titles
-and application identifiers are omitted. The loader accepts legacy v1 state as
-general children. State is rendered as v2 only while dedicated metadata exists
-and returns to v1 after a successful exit, preserving rollback compatibility.
-This is not a GUI contract and must never be edited as a substitute for
-plan/apply.
+is ephemeral and carries only one opaque window reference; raw addresses,
+titles and application identifiers are omitted. The loader accepts v1 general
+state and Alpha 4/5 v2 state containing exactly one dedicated session. Canonical
+output is v1 with no dedicated session, v2 with exactly one, and v3 with two or
+more. Duplicate ownership references and noncanonical session counts fail
+closed. Returning from multiple to one or zero sessions automatically
+downgrades the internal representation. This is not a GUI contract and must
+never be edited as a substitute for plan/apply.

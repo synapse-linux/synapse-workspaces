@@ -117,71 +117,73 @@ void sw_plan_build_dedicated(const sw_topology *topology,
         snprintf(plan->reason, sizeof(plan->reason), "active normal window is unavailable");
         return;
     }
-    const sw_child *dedicated = NULL;
     const sw_child *current_child = NULL;
-    for (size_t i = 0; i < topology->child_count; i++) {
-        const sw_child *child = &topology->children[i];
-        if (child->purpose == SW_CHILD_DEDICATED_FULLSCREEN) dedicated = child;
-        if (strcmp(child->workspace, snapshot->current_name) == 0) current_child = child;
-    }
-    if (snapshot->current_id >= 1
-        && snapshot->current_id <= SYNAPSE_WORKSPACES_BASE_COUNT) {
-        if (dedicated) {
+    for (size_t i = 0; i < topology->child_count; i++)
+        if (strcmp(topology->children[i].workspace, snapshot->current_name) == 0) {
+            current_child = &topology->children[i];
+            break;
+        }
+
+    if (current_child && current_child->purpose == SW_CHILD_DEDICATED_FULLSCREEN) {
+        const sw_workspace_observation *child_observation =
+            sw_backend_find(snapshot, current_child->workspace);
+        if (!child_observation || child_observation->windows != 1
+            || !window->mapped || window->hidden || window->pinned
+            || strcmp(window->workspace, current_child->workspace) != 0
+            || strcmp(window->ref, current_child->window_ref) != 0
+            || window->fullscreen != 2) {
             snprintf(plan->reason, sizeof(plan->reason),
-                     "restore the existing dedicated window first");
+                     "dedicated window state changed");
             return;
         }
-        if (!window->mapped || window->hidden || window->pinned
-            || window->workspace_id != snapshot->current_id
-            || strcmp(window->workspace, snapshot->current_name) != 0
-            || window->fullscreen != 0 || window->fullscreen_client != 0) {
-            snprintf(plan->reason, sizeof(plan->reason),
-                     "active window is not eligible for dedicated fullscreen");
-            return;
-        }
-        sw_child child;
-        if (sw_make_child(topology, snapshot->current_id, SW_EPHEMERAL, &child) != 0) {
-            snprintf(plan->reason, sizeof(plan->reason), "child limit is invalid");
-            return;
-        }
-        plan->dedicated_operation = SW_DEDICATED_ENTER;
-        plan->base = snapshot->current_id;
-        snprintf(plan->child_id, sizeof(plan->child_id), "%s", child.id);
-        snprintf(plan->workspace, sizeof(plan->workspace), "%s", child.workspace);
+        plan->dedicated_operation = SW_DEDICATED_EXIT;
+        plan->base = current_child->base;
+        snprintf(plan->child_id, sizeof(plan->child_id), "%s", current_child->id);
+        snprintf(plan->workspace, sizeof(plan->workspace), "%s", current_child->workspace);
         snprintf(plan->window_ref, sizeof(plan->window_ref), "%s", window->ref);
         plan->ready = true;
         plan->changed = true;
         snprintf(plan->confirmation, sizeof(plan->confirmation),
-                 "dedicated-fullscreen:enter:%s:%s:r%" PRIu64,
+                 "dedicated-fullscreen:exit:%s:%s:r%" PRIu64,
                  plan->window_ref, plan->child_id, topology->revision);
         return;
     }
-    if (!current_child || current_child->purpose != SW_CHILD_DEDICATED_FULLSCREEN
-        || current_child != dedicated) {
+
+    if (current_child || snapshot->current_id < 1
+        || snapshot->current_id > SYNAPSE_WORKSPACES_BASE_COUNT) {
         snprintf(plan->reason, sizeof(plan->reason),
-                 "dedicated fullscreen is available only from a base or its managed child");
+                 "dedicated fullscreen is available only from a base or its owned child");
         return;
     }
-    const sw_workspace_observation *child_observation =
-        sw_backend_find(snapshot, current_child->workspace);
-    if (!child_observation || child_observation->windows != 1
-        || !window->mapped || window->hidden || window->pinned
-        || strcmp(window->workspace, current_child->workspace) != 0
-        || strcmp(window->ref, current_child->window_ref) != 0
-        || window->fullscreen != 2) {
+    if (!window->mapped || window->hidden || window->pinned
+        || window->workspace_id != snapshot->current_id
+        || strcmp(window->workspace, snapshot->current_name) != 0
+        || window->fullscreen != 0 || window->fullscreen_client != 0) {
         snprintf(plan->reason, sizeof(plan->reason),
-                 "dedicated window state changed");
+                 "active window is not eligible for dedicated fullscreen");
         return;
     }
-    plan->dedicated_operation = SW_DEDICATED_EXIT;
-    plan->base = current_child->base;
-    snprintf(plan->child_id, sizeof(plan->child_id), "%s", current_child->id);
-    snprintf(plan->workspace, sizeof(plan->workspace), "%s", current_child->workspace);
+    for (size_t i = 0; i < topology->child_count; i++)
+        if (topology->children[i].purpose == SW_CHILD_DEDICATED_FULLSCREEN
+            && strcmp(topology->children[i].window_ref, window->ref) == 0) {
+            snprintf(plan->reason, sizeof(plan->reason),
+                     "active window already has an owned dedicated child");
+            return;
+        }
+    sw_child child;
+    if (sw_make_child(topology, snapshot->current_id, SW_EPHEMERAL, &child) != 0) {
+        snprintf(plan->reason, sizeof(plan->reason), "child limit is invalid");
+        return;
+    }
+    plan->dedicated_operation = SW_DEDICATED_ENTER;
+    plan->base = snapshot->current_id;
+    snprintf(plan->child_id, sizeof(plan->child_id), "%s", child.id);
+    snprintf(plan->workspace, sizeof(plan->workspace), "%s", child.workspace);
     snprintf(plan->window_ref, sizeof(plan->window_ref), "%s", window->ref);
     plan->ready = true;
     plan->changed = true;
     snprintf(plan->confirmation, sizeof(plan->confirmation),
-             "dedicated-fullscreen:exit:%s:%s:r%" PRIu64,
+             "dedicated-fullscreen:enter:%s:%s:r%" PRIu64,
              plan->window_ref, plan->child_id, topology->revision);
 }
 
@@ -252,6 +254,10 @@ static void print_status(const sw_topology *topology, const sw_backend_snapshot 
                          sw_format format) {
     bool config_matches = false;
     bool watcher_running = false;
+    size_t dedicated_count = 0;
+    for (size_t i = 0; i < topology->child_count; i++)
+        if (topology->children[i].purpose == SW_CHILD_DEDICATED_FULLSCREEN)
+            dedicated_count++;
     if (sw_config_matches(topology, &config_matches) != 0) config_matches = false;
     if (sw_watch_status(&watcher_running) != 0) watcher_running = false;
     if (format == SW_TEXT) {
@@ -262,6 +268,7 @@ static void print_status(const sw_topology *topology, const sw_backend_snapshot 
             printf("Current workspace: %s\n", snapshot->current_name[0]
                    ? snapshot->current_name : "unknown");
         printf("Managed base configuration: %s\n", config_matches ? "yes" : "no");
+        printf("Dedicated fullscreen sessions: %zu\n", dedicated_count);
         for (int base = 1; base <= SYNAPSE_WORKSPACES_BASE_COUNT; base++) {
             const sw_workspace_observation *observation = find_base_observation(snapshot, base);
             printf("Base %d: present=%s windows=%d children=%zu\n", base,
@@ -304,16 +311,32 @@ static void print_status(const sw_topology *topology, const sw_backend_snapshot 
         fputs("]}", stdout);
     }
     printf("],\"childCount\":%zu,\"dedicatedFullscreen\":", topology->child_count);
-    const sw_child *dedicated = NULL;
-    for (size_t i = 0; i < topology->child_count; i++)
-        if (topology->children[i].purpose == SW_CHILD_DEDICATED_FULLSCREEN)
-            dedicated = &topology->children[i];
-    if (dedicated) {
-        printf("{\"active\":true,\"base\":%d,\"childId\":", dedicated->base);
-        synapse_json_string(stdout, dedicated->id);
+    const sw_child *only_dedicated = NULL;
+    if (dedicated_count == 1)
+        for (size_t i = 0; i < topology->child_count; i++)
+            if (topology->children[i].purpose == SW_CHILD_DEDICATED_FULLSCREEN) {
+                only_dedicated = &topology->children[i];
+                break;
+            }
+    if (only_dedicated) {
+        printf("{\"active\":true,\"base\":%d,\"childId\":", only_dedicated->base);
+        synapse_json_string(stdout, only_dedicated->id);
         fputc('}', stdout);
+    } else if (dedicated_count > 1) {
+        printf("{\"active\":true,\"count\":%zu}", dedicated_count);
     } else fputs("{\"active\":false}", stdout);
-    printf(",\"limits\":{\"bases\":4,\"childrenTotal\":%d,\"childrenPerBase\":%d}}\n",
+    fputs(",\"dedicatedFullscreens\":[", stdout);
+    bool first_dedicated = true;
+    for (size_t i = 0; i < topology->child_count; i++) {
+        const sw_child *child = &topology->children[i];
+        if (child->purpose != SW_CHILD_DEDICATED_FULLSCREEN) continue;
+        if (!first_dedicated) fputc(',', stdout);
+        first_dedicated = false;
+        printf("{\"base\":%d,\"childId\":", child->base);
+        synapse_json_string(stdout, child->id);
+        fputc('}', stdout);
+    }
+    printf("],\"limits\":{\"bases\":4,\"childrenTotal\":%d,\"childrenPerBase\":%d}}\n",
            SYNAPSE_WORKSPACES_MAX_CHILDREN, SYNAPSE_WORKSPACES_MAX_CHILDREN_PER_BASE);
 }
 

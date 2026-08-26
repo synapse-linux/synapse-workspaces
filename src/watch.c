@@ -262,10 +262,14 @@ int sw_watch_run(sw_format format, bool once) {
             if (once) { result = 3; break; }
         } else {
             int reconciled = sw_dedicated_reconcile(format, false);
-            if (reconciled != 0) {
+            if (reconciled != 0 && reconciled != 4) {
                 close(stream);
                 if (once) { result = reconciled; break; }
                 stream = -1;
+            } else if (once && reconciled == 4) {
+                close(stream);
+                result = reconciled;
+                break;
             }
             if (stream >= 0) {
                 int consumed = consume_events(stream, format, once);

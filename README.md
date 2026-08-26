@@ -81,17 +81,21 @@ configuration is verified before publication and restored if reload fails.
 - 4 KiB maximum compositor event line;
 - one watcher per graphical runtime, with bounded reconnect delay.
 
-## Alpha 5 boundary
+## Alpha 6 boundary
 
-Dedicated fullscreen remains revision- and active-window-checked. Entering
+Dedicated fullscreen remains revision- and active-window-checked. Each enter
 creates one ephemeral vertical child from a base, moves the exact active normal
-window there and sets compositor fullscreen. Invoking the same contract from
-that managed child restores the same window to its base and removes the empty
-child. Only one dedicated session is allowed; titles never enter commands or
-JSON.
+window there and sets compositor fullscreen. Sessions may coexist across bases
+or as multiple ordered children of one base, up to the ordinary limits of eight
+children per base and 32 total. Invoking the contract from an owned dedicated
+child restores only that exact window to its base and removes only that child.
+Titles still never enter commands or JSON.
 
-Alpha 5 adds close recovery. A foreground C watcher consumes Hyprland's bounded
-Unix-socket event stream without logging its payloads. After the owned window is
-confirmed absent, `reconcile` activates the recorded parent when needed and
-removes only the owned empty, inactive child. A moved owned window or foreign
-occupancy is retained for review rather than guessed away.
+The foreground C watcher consumes Hyprland's bounded Unix-socket event stream
+without logging its payloads. `reconcile` verifies every session independently,
+activates a recorded parent only when its now-empty child is current, and can
+remove multiple safely closed children in one atomic revision. A moved owned
+window or foreign occupancy is retained for review without blocking unrelated
+safe cleanup. Internal state is v1 with no dedicated session, v2 with exactly
+one and v3 with multiple sessions; duplicate opaque ownership references fail
+closed.

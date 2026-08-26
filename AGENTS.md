@@ -11,9 +11,10 @@
 - JSON schemas use `synapse.workspaces.* /v1`; human text is never parsed by GUI clients.
 - Status remains available headlessly and reports backend availability explicitly.
 - Empty ephemeral children may be removed; persistent or occupied children require an explicit reviewed plan.
-- Dedicated fullscreen may act only on a revalidated opaque active-window reference from a base, creates one purpose-marked ephemeral child, and restores that exact window to the source base before removing the child.
+- Each dedicated-fullscreen transaction may act only on a revalidated opaque active-window reference from a base, creates one purpose-marked ephemeral child, and restores that exact window to the source base before removing that child.
+- Multiple dedicated sessions may coexist across or within bases, bounded by the ordinary per-base and total child limits; ownership, exit and cleanup remain session-local.
 - The visible dedicated-enter plan must disclose and authorize its one bounded close cleanup.
-- Close recovery may remove only the owned dedicated child after the exact window is confirmed absent and the child is empty and inactive; moved owned windows and foreign occupancy fail closed.
+- Close recovery may remove only independently verified owned dedicated children after each exact window is confirmed absent and each child is empty and inactive; moved owned windows and foreign occupancy fail closed without blocking unrelated safe cleanup.
 - The event watcher is single-instance, bounded and foreground-owned; raw compositor event payloads are never logged or persisted.
 - Window titles, classes and application-provided strings never enter compositor commands, confirmations, logs or status JSON.
 - Exactly four base workspaces remain persistent and gesture-created horizontal workspaces remain disabled.

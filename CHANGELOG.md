@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.6
+
+- Allow independently owned dedicated fullscreen sessions across and within bases.
+- Keep each enter, exit and close cleanup revision-checked and session-local.
+- Add canonical internal state v3 only while multiple dedicated sessions exist.
+- Reconcile multiple safely closed sessions atomically without exposing window references.
+- Retain moved or foreign-occupied sessions without blocking unrelated safe cleanup.
+
 ## 0.1.0-alpha.5
 
 - Add idempotent dedicated-session reconciliation after an owned window closes.

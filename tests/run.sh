@@ -33,6 +33,7 @@ PY
 import json,sys
 value=json.load(open(sys.argv[1])); print(json.dumps([value,value]))
 PY
+    elif [[ -e $SW_FAKE_BACKEND/clients.json ]]; then cat "$SW_FAKE_BACKEND/clients.json"
     elif [[ -e $SW_FAKE_BACKEND/window-closed ]]; then printf '[]\n'
     else python - "$SW_FAKE_BACKEND/activewindow.json" <<'PY'
 import json,sys
@@ -161,7 +162,7 @@ expect_fail() { if "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; e
 expect_exit() { local wanted=$1; shift; set +e; "$@" >/dev/null 2>&1; local actual=$?; set -e; [[ $actual == "$wanted" ]] || { echo "expected exit $wanted, got $actual: $*" >&2; exit 1; }; }
 json_assert() { python -c "import json,sys;j=json.load(sys.stdin);$1"; }
 
-"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.5'
+"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.6'
 SYNAPSE_WORKSPACES_HYPRCTL=/nonexistent "$binary" status --format json \
   | json_assert 'assert j["schema"]=="synapse.workspaces.status/v1" and j["backendAvailable"] is False and j["baseCount"]==4'
 plan=$($binary plan ensure-bases --format json)
@@ -426,6 +427,145 @@ occupied_exit_confirm="dedicated-fullscreen:exit:${occupied_ref}:b1-c6:r12"
 $binary apply dedicated-fullscreen --window-ref "$occupied_ref" --revision 12 \
   --confirm "$occupied_exit_confirm" --format json \
   | json_assert 'assert j["applied"] is True and j["revision"]==13'
+
+# Multiple dedicated sessions remain independently owned across and within bases.
+multi_first_plan=$($binary plan dedicated-fullscreen --format json)
+printf '%s' "$multi_first_plan" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="enter" and j["childId"]=="b1-c7" and j["expectedRevision"]==13'
+multi_first_ref=$(printf '%s' "$multi_first_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+$binary apply dedicated-fullscreen --window-ref "$multi_first_ref" --revision 13 \
+  --confirm "dedicated-fullscreen:enter:${multi_first_ref}:b1-c7:r13" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==14'
+cp "$root/backend/activewindow.json" "$root/backend/multi-first.json"
+python - "$root/backend/workspaces.json" "$root/backend/current" \
+  "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,current,window_path=sys.argv[1:]
+items=json.load(open(workspaces))
+for item in items:
+    if item['name']=='2': item['windows']=1
+window={'address':'0xdef456','mapped':True,'hidden':False,'pinned':False,
+        'workspace':{'id':2,'name':'2'},'pid':5252,'fullscreen':0,
+        'fullscreenClient':0,'stableId':'stable-test-2'}
+open(workspaces,'w').write(json.dumps(items)); open(current,'w').write('2\n')
+open(window_path,'w').write(json.dumps(window))
+PY
+multi_second_plan=$($binary plan dedicated-fullscreen --format json)
+printf '%s' "$multi_second_plan" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="enter" and j["base"]==2 and j["childId"]=="b2-c8" and j["expectedRevision"]==14'
+multi_second_ref=$(printf '%s' "$multi_second_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+$binary apply dedicated-fullscreen --window-ref "$multi_second_ref" --revision 14 \
+  --confirm "dedicated-fullscreen:enter:${multi_second_ref}:b2-c8:r14" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==15'
+cp "$root/backend/activewindow.json" "$root/backend/multi-second.json"
+python - "$SYNAPSE_WORKSPACES_STATE" <<'PY'
+import json,sys
+state=json.load(open(sys.argv[1]))
+assert state['schema']=='synapse.workspaces.state/v3'
+assert [x['id'] for x in state['children'] if x['purpose']=='dedicated-fullscreen']==['b1-c7','b2-c8']
+PY
+$binary activate base:2 --format json >/dev/null
+python - "$root/backend/workspaces.json" "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,window_path=sys.argv[1:]
+items=json.load(open(workspaces))
+for item in items:
+    if item['name']=='2': item['windows']=1
+window={'address':'0x987654','mapped':True,'hidden':False,'pinned':False,
+        'workspace':{'id':2,'name':'2'},'pid':6262,'fullscreen':0,
+        'fullscreenClient':0,'stableId':'stable-test-3'}
+open(workspaces,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
+PY
+multi_third_plan=$($binary plan dedicated-fullscreen --format json)
+printf '%s' "$multi_third_plan" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="enter" and j["base"]==2 and j["childId"]=="b2-c9" and j["expectedRevision"]==15'
+multi_third_ref=$(printf '%s' "$multi_third_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+$binary apply dedicated-fullscreen --window-ref "$multi_third_ref" --revision 15 \
+  --confirm "dedicated-fullscreen:enter:${multi_third_ref}:b2-c9:r15" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==16'
+cp "$root/backend/activewindow.json" "$root/backend/multi-third.json"
+$binary activate base:3 --format json >/dev/null
+python - "$root/backend/workspaces.json" "$root/backend/activewindow.json" <<'PY'
+import json,sys
+workspaces,window_path=sys.argv[1:]
+items=json.load(open(workspaces))
+for item in items:
+    if item['name']=='3': item['windows']=1
+window={'address':'0xfedcba','mapped':True,'hidden':False,'pinned':False,
+        'workspace':{'id':3,'name':'3'},'pid':7272,'fullscreen':0,
+        'fullscreenClient':0,'stableId':'stable-test-4'}
+open(workspaces,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
+PY
+multi_fourth_plan=$($binary plan dedicated-fullscreen --format json)
+printf '%s' "$multi_fourth_plan" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="enter" and j["base"]==3 and j["childId"]=="b3-c10" and j["expectedRevision"]==16'
+multi_fourth_ref=$(printf '%s' "$multi_fourth_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+$binary apply dedicated-fullscreen --window-ref "$multi_fourth_ref" --revision 16 \
+  --confirm "dedicated-fullscreen:enter:${multi_fourth_ref}:b3-c10:r16" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==17'
+cp "$root/backend/activewindow.json" "$root/backend/multi-fourth.json"
+python - "$root/backend/multi-first.json" "$root/backend/multi-second.json" \
+  "$root/backend/multi-third.json" "$root/backend/multi-fourth.json" \
+  "$root/backend/clients.json" <<'PY'
+import json,sys
+clients=[json.load(open(path)) for path in sys.argv[1:5]]
+open(sys.argv[5],'w').write(json.dumps(clients))
+PY
+$binary status --format json | json_assert 'assert j["revision"]==17 and j["childCount"]==4 and j["dedicatedFullscreen"]=={"active":True,"count":4} and j["dedicatedFullscreens"]==[{"base":1,"childId":"b1-c7"},{"base":2,"childId":"b2-c8"},{"base":2,"childId":"b2-c9"},{"base":3,"childId":"b3-c10"}] and j["current"]=={"kind":"child","base":3,"childId":"b3-c10"}'
+$binary reconcile --format json \
+  | json_assert 'assert j["changed"] is False and j["revision"]==17 and j["sessionCount"]==4 and j["cleanedCount"]==0 and j["reason"]=="session-active"'
+python - "$root/backend/multi-third.json" "$root/backend/multi-fourth.json" \
+  "$root/backend/clients.json" "$root/backend/workspaces.json" <<'PY'
+import json,sys
+third,fourth,clients_path,workspaces=sys.argv[1:]
+moved=json.load(open(third)); moved['workspace']={'id':4,'name':'4'}; moved['fullscreen']=0; moved['fullscreenClient']=0
+open(clients_path,'w').write(json.dumps([moved,json.load(open(fourth))]))
+items=json.load(open(workspaces))
+for item in items:
+    if item['name'] in ('synapse-child-b1-c7','synapse-child-b2-c8','synapse-child-b2-c9'):
+        item['windows']=0
+    if item['name']=='4': item['windows']=1
+open(workspaces,'w').write(json.dumps(items))
+PY
+multi_cleanup=$($binary reconcile --format json)
+printf '%s' "$multi_cleanup" | json_assert 'assert j["changed"] is True and j["revision"]==18 and j["sessionCount"]==4 and j["cleanedCount"]==2 and j["reason"]=="window-closed" and "childId" not in j and not any(k in j for k in ("windowRef","address","pid","title","class","appId"))'
+python - "$SYNAPSE_WORKSPACES_STATE" <<'PY'
+import json,sys
+state=json.load(open(sys.argv[1]))
+assert state['schema']=='synapse.workspaces.state/v3' and state['revision']==18
+assert [x['id'] for x in state['children']]==['b2-c9','b3-c10']
+PY
+python - "$root/backend/multi-fourth.json" "$root/backend/clients.json" \
+  "$root/backend/workspaces.json" <<'PY'
+import json,sys
+fourth,clients_path,workspaces=sys.argv[1:]
+open(clients_path,'w').write(json.dumps([json.load(open(fourth))]))
+items=json.load(open(workspaces))
+for item in items:
+    if item['name'] in ('synapse-child-b2-c9','4'): item['windows']=0
+open(workspaces,'w').write(json.dumps(items))
+PY
+moved_cleanup=$($binary reconcile --format json)
+printf '%s' "$moved_cleanup" | json_assert 'assert j["changed"] is True and j["revision"]==19 and j["sessionCount"]==2 and j["cleanedCount"]==1 and j["childId"]=="b2-c9" and j["reason"]=="window-closed"'
+python - "$SYNAPSE_WORKSPACES_STATE" <<'PY'
+import json,sys
+state=json.load(open(sys.argv[1]))
+assert state['schema']=='synapse.workspaces.state/v2' and state['revision']==19
+assert [x['id'] for x in state['children']]==['b3-c10']
+PY
+multi_exit_plan=$($binary plan dedicated-fullscreen --format json)
+printf '%s' "$multi_exit_plan" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="exit" and j["childId"]=="b3-c10" and j["expectedRevision"]==19'
+$binary apply dedicated-fullscreen --window-ref "$multi_fourth_ref" --revision 19 \
+  --confirm "dedicated-fullscreen:exit:${multi_fourth_ref}:b3-c10:r19" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==20'
+rm "$root/backend/clients.json"
+$binary status --format json \
+  | json_assert 'assert j["revision"]==20 and j["childCount"]==0 and j["dedicatedFullscreen"]=={"active":False} and j["dedicatedFullscreens"]==[] and j["current"]=={"kind":"base","base":3}'
+python - "$SYNAPSE_WORKSPACES_STATE" <<'PY'
+import json,sys
+state=json.load(open(sys.argv[1])); assert state['schema']=='synapse.workspaces.state/v1'
+PY
 expect_exit 2 "$binary" status --once
 expect_exit 2 "$binary" reconcile --once
 
@@ -456,6 +596,16 @@ path=sys.argv[1]; value=json.load(open(path)); value['schema']='synapse.workspac
 value['children']=[
  {'id':'b1-c4','workspace':'synapse-child-b1-c4','base':1,'ordinal':4,'lifetime':'ephemeral','purpose':'dedicated-fullscreen','windowRef':'w-0000000000000001'},
  {'id':'b2-c5','workspace':'synapse-child-b2-c5','base':2,'ordinal':5,'lifetime':'ephemeral','purpose':'dedicated-fullscreen','windowRef':'w-0000000000000002'}]
+value['nextOrdinal']=6
+open(path,'w').write(json.dumps(value))
+PY
+expect_fail "$binary" status --format json
+python - "$SYNAPSE_WORKSPACES_STATE" <<'PY'
+import json,sys
+path=sys.argv[1]; value=json.load(open(path)); value['schema']='synapse.workspaces.state/v3'
+value['children']=[
+ {'id':'b1-c4','workspace':'synapse-child-b1-c4','base':1,'ordinal':4,'lifetime':'ephemeral','purpose':'dedicated-fullscreen','windowRef':'w-0000000000000001'},
+ {'id':'b2-c5','workspace':'synapse-child-b2-c5','base':2,'ordinal':5,'lifetime':'ephemeral','purpose':'dedicated-fullscreen','windowRef':'w-0000000000000001'}]
 value['nextOrdinal']=6
 open(path,'w').write(json.dumps(value))
 PY
