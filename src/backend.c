@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <json-c/json.h>
 #include <poll.h>
 #include <signal.h>
@@ -164,6 +165,128 @@ static json_object *parse_json(const char *data, size_t size) {
     return root;
 }
 
+static bool valid_window_address(const char *value) {
+    if (!value || strncmp(value, "0x", 2) != 0) return false;
+    size_t length = strlen(value);
+    if (length < 3 || length > SW_ADDRESS_MAX) return false;
+    for (size_t i = 2; i < length; i++)
+        if (!((value[i] >= '0' && value[i] <= '9')
+              || (value[i] >= 'a' && value[i] <= 'f')
+              || (value[i] >= 'A' && value[i] <= 'F'))) return false;
+    return true;
+}
+
+static uint64_t fnv1a_update(uint64_t hash, const void *data, size_t size) {
+    const unsigned char *bytes = data;
+    for (size_t i = 0; i < size; i++) {
+        hash ^= bytes[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static int window_ref_build(const char *address, int64_t pid, const char *stable_id,
+                            char *buffer, size_t size) {
+    if (!valid_window_address(address) || pid < 1 || !stable_id || !buffer || size < 19) {
+        errno = EINVAL;
+        return -1;
+    }
+    uint64_t hash = UINT64_C(1469598103934665603);
+    hash = fnv1a_update(hash, address, strlen(address));
+    const unsigned char separator = 0;
+    hash = fnv1a_update(hash, &separator, 1);
+    hash = fnv1a_update(hash, &pid, sizeof(pid));
+    hash = fnv1a_update(hash, &separator, 1);
+    hash = fnv1a_update(hash, stable_id, strlen(stable_id));
+    int written = snprintf(buffer, size, "w-%016" PRIx64, hash);
+    if (written != 18 || (size_t)written >= size) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    return 0;
+}
+
+int sw_backend_active_window(sw_window_observation *window) {
+    if (!window) {
+        errno = EINVAL;
+        return -1;
+    }
+    memset(window, 0, sizeof(*window));
+    const char *command = hyprctl_command();
+    if (!command) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *output = NULL;
+    size_t size = 0;
+    char *arguments[] = {(char *)command, "-j", "activewindow", NULL};
+    if (sw_run_capture(arguments, &output, &size, 2000) != 0) {
+        free(output);
+        return 0;
+    }
+    json_object *root = parse_json(output, size);
+    free(output);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        return 0;
+    }
+    json_object *address = NULL, *mapped = NULL, *hidden = NULL, *pinned = NULL,
+                *workspace = NULL, *workspace_id = NULL, *workspace_name = NULL,
+                *pid = NULL, *fullscreen = NULL, *fullscreen_client = NULL,
+                *stable_id = NULL;
+    bool ok = json_object_object_get_ex(root, "address", &address)
+        && json_object_is_type(address, json_type_string)
+        && valid_window_address(json_object_get_string(address))
+        && json_object_object_get_ex(root, "mapped", &mapped)
+        && json_object_is_type(mapped, json_type_boolean)
+        && json_object_object_get_ex(root, "hidden", &hidden)
+        && json_object_is_type(hidden, json_type_boolean)
+        && json_object_object_get_ex(root, "pinned", &pinned)
+        && json_object_is_type(pinned, json_type_boolean)
+        && json_object_object_get_ex(root, "workspace", &workspace)
+        && json_object_is_type(workspace, json_type_object)
+        && json_object_object_get_ex(workspace, "id", &workspace_id)
+        && json_object_is_type(workspace_id, json_type_int)
+        && json_object_object_get_ex(workspace, "name", &workspace_name)
+        && json_object_is_type(workspace_name, json_type_string)
+        && strlen(json_object_get_string(workspace_name)) <= SW_NAME_MAX
+        && json_object_object_get_ex(root, "pid", &pid)
+        && json_object_is_type(pid, json_type_int)
+        && json_object_get_int64(pid) >= 1
+        && json_object_object_get_ex(root, "fullscreen", &fullscreen)
+        && json_object_is_type(fullscreen, json_type_int)
+        && json_object_get_int(fullscreen) >= 0 && json_object_get_int(fullscreen) <= 2
+        && json_object_object_get_ex(root, "fullscreenClient", &fullscreen_client)
+        && json_object_is_type(fullscreen_client, json_type_int)
+        && json_object_get_int(fullscreen_client) >= 0
+        && json_object_get_int(fullscreen_client) <= 2;
+    const char *stable_value = "";
+    if (json_object_object_get_ex(root, "stableId", &stable_id)) {
+        if (!json_object_is_type(stable_id, json_type_string)
+            || strlen(json_object_get_string(stable_id)) > SW_STABLE_ID_MAX) ok = false;
+        else stable_value = json_object_get_string(stable_id);
+    }
+    if (ok) {
+        snprintf(window->address, sizeof(window->address), "%s",
+                 json_object_get_string(address));
+        snprintf(window->workspace, sizeof(window->workspace), "%s",
+                 json_object_get_string(workspace_name));
+        snprintf(window->stable_id, sizeof(window->stable_id), "%s", stable_value);
+        window->mapped = json_object_get_boolean(mapped);
+        window->hidden = json_object_get_boolean(hidden);
+        window->pinned = json_object_get_boolean(pinned);
+        window->workspace_id = json_object_get_int(workspace_id);
+        window->pid = json_object_get_int64(pid);
+        window->fullscreen = json_object_get_int(fullscreen);
+        window->fullscreen_client = json_object_get_int(fullscreen_client);
+        if (window_ref_build(window->address, window->pid, window->stable_id,
+                             window->ref, sizeof(window->ref)) == 0)
+            window->available = true;
+    }
+    json_object_put(root);
+    return 0;
+}
+
 int sw_backend_snapshot_load(sw_backend_snapshot *snapshot) {
     if (!snapshot) {
         errno = EINVAL;
@@ -251,6 +374,56 @@ int sw_backend_dispatch_workspace(const char *workspace) {
         return -1;
     }
     char *arguments[] = {(char *)command, "dispatch", "workspace", (char *)workspace, NULL};
+    return hyprctl_simple(arguments);
+}
+
+int sw_backend_move_window(const char *address, const char *workspace) {
+    const char *command = hyprctl_command();
+    if (!command || !valid_window_address(address) || !workspace || !*workspace
+        || strlen(workspace) > SW_NAME_MAX + 5) {
+        errno = EINVAL;
+        return -1;
+    }
+    char selector[SW_ADDRESS_MAX + 9];
+    char target[SW_NAME_MAX + SW_ADDRESS_MAX + 16];
+    int selector_count = snprintf(selector, sizeof(selector), "address:%s", address);
+    int target_count = snprintf(target, sizeof(target), "%s,%s", workspace, selector);
+    if (selector_count < 0 || (size_t)selector_count >= sizeof(selector)
+        || target_count < 0 || (size_t)target_count >= sizeof(target)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    char *arguments[] = {(char *)command, "dispatch", "movetoworkspacesilent", target, NULL};
+    return hyprctl_simple(arguments);
+}
+
+int sw_backend_focus_window(const char *address) {
+    const char *command = hyprctl_command();
+    if (!command || !valid_window_address(address)) {
+        errno = EINVAL;
+        return -1;
+    }
+    char selector[SW_ADDRESS_MAX + 9];
+    int written = snprintf(selector, sizeof(selector), "address:%s", address);
+    if (written < 0 || (size_t)written >= sizeof(selector)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    char *arguments[] = {(char *)command, "dispatch", "focuswindow", selector, NULL};
+    return hyprctl_simple(arguments);
+}
+
+int sw_backend_set_fullscreen(const char *address, bool enabled) {
+    const char *command = hyprctl_command();
+    if (!command || sw_backend_focus_window(address) != 0) return -1;
+    sw_window_observation active;
+    if (sw_backend_active_window(&active) != 0 || !active.available
+        || strcmp(active.address, address) != 0) {
+        errno = ESTALE;
+        return -1;
+    }
+    const char *mode = enabled ? "0 set" : "0 unset";
+    char *arguments[] = {(char *)command, "dispatch", "fullscreen", (char *)mode, NULL};
     return hyprctl_simple(arguments);
 }
 

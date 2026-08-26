@@ -16,12 +16,24 @@ const char *sw_action_name(sw_plan_action action) {
     case SW_PLAN_ENSURE_BASES: return "ensure-bases";
     case SW_PLAN_CREATE_CHILD: return "create-child";
     case SW_PLAN_REMOVE_CHILD: return "remove-child";
+    case SW_PLAN_DEDICATED_FULLSCREEN: return "dedicated-fullscreen";
     }
     return "unknown";
 }
 
 const char *sw_lifetime_name(sw_lifetime lifetime) {
     return lifetime == SW_PERSISTENT ? "persistent" : "ephemeral";
+}
+
+const char *sw_child_purpose_name(sw_child_purpose purpose) {
+    return purpose == SW_CHILD_DEDICATED_FULLSCREEN
+        ? "dedicated-fullscreen" : "general";
+}
+
+const char *sw_dedicated_operation_name(sw_dedicated_operation operation) {
+    if (operation == SW_DEDICATED_ENTER) return "enter";
+    if (operation == SW_DEDICATED_EXIT) return "exit";
+    return "none";
 }
 
 void sw_plan_build_ensure(const sw_topology *topology, sw_plan *plan) {
@@ -93,6 +105,86 @@ void sw_plan_build_remove(const sw_topology *topology, const sw_backend_snapshot
              child->id, topology->revision);
 }
 
+void sw_plan_build_dedicated(const sw_topology *topology,
+                             const sw_backend_snapshot *snapshot,
+                             const sw_window_observation *window,
+                             sw_plan *plan) {
+    memset(plan, 0, sizeof(*plan));
+    plan->action = SW_PLAN_DEDICATED_FULLSCREEN;
+    plan->revision = topology->revision;
+    plan->lifetime = SW_EPHEMERAL;
+    if (!snapshot || !snapshot->available || !window || !window->available) {
+        snprintf(plan->reason, sizeof(plan->reason), "active normal window is unavailable");
+        return;
+    }
+    const sw_child *dedicated = NULL;
+    const sw_child *current_child = NULL;
+    for (size_t i = 0; i < topology->child_count; i++) {
+        const sw_child *child = &topology->children[i];
+        if (child->purpose == SW_CHILD_DEDICATED_FULLSCREEN) dedicated = child;
+        if (strcmp(child->workspace, snapshot->current_name) == 0) current_child = child;
+    }
+    if (snapshot->current_id >= 1
+        && snapshot->current_id <= SYNAPSE_WORKSPACES_BASE_COUNT) {
+        if (dedicated) {
+            snprintf(plan->reason, sizeof(plan->reason),
+                     "restore the existing dedicated window first");
+            return;
+        }
+        if (!window->mapped || window->hidden || window->pinned
+            || window->workspace_id != snapshot->current_id
+            || strcmp(window->workspace, snapshot->current_name) != 0
+            || window->fullscreen != 0 || window->fullscreen_client != 0) {
+            snprintf(plan->reason, sizeof(plan->reason),
+                     "active window is not eligible for dedicated fullscreen");
+            return;
+        }
+        sw_child child;
+        if (sw_make_child(topology, snapshot->current_id, SW_EPHEMERAL, &child) != 0) {
+            snprintf(plan->reason, sizeof(plan->reason), "child limit is invalid");
+            return;
+        }
+        plan->dedicated_operation = SW_DEDICATED_ENTER;
+        plan->base = snapshot->current_id;
+        snprintf(plan->child_id, sizeof(plan->child_id), "%s", child.id);
+        snprintf(plan->workspace, sizeof(plan->workspace), "%s", child.workspace);
+        snprintf(plan->window_ref, sizeof(plan->window_ref), "%s", window->ref);
+        plan->ready = true;
+        plan->changed = true;
+        snprintf(plan->confirmation, sizeof(plan->confirmation),
+                 "dedicated-fullscreen:enter:%s:%s:r%" PRIu64,
+                 plan->window_ref, plan->child_id, topology->revision);
+        return;
+    }
+    if (!current_child || current_child->purpose != SW_CHILD_DEDICATED_FULLSCREEN
+        || current_child != dedicated) {
+        snprintf(plan->reason, sizeof(plan->reason),
+                 "dedicated fullscreen is available only from a base or its managed child");
+        return;
+    }
+    const sw_workspace_observation *child_observation =
+        sw_backend_find(snapshot, current_child->workspace);
+    if (!child_observation || child_observation->windows != 1
+        || !window->mapped || window->hidden || window->pinned
+        || strcmp(window->workspace, current_child->workspace) != 0
+        || strcmp(window->ref, current_child->window_ref) != 0
+        || window->fullscreen != 2) {
+        snprintf(plan->reason, sizeof(plan->reason),
+                 "dedicated window state changed");
+        return;
+    }
+    plan->dedicated_operation = SW_DEDICATED_EXIT;
+    plan->base = current_child->base;
+    snprintf(plan->child_id, sizeof(plan->child_id), "%s", current_child->id);
+    snprintf(plan->workspace, sizeof(plan->workspace), "%s", current_child->workspace);
+    snprintf(plan->window_ref, sizeof(plan->window_ref), "%s", window->ref);
+    plan->ready = true;
+    plan->changed = true;
+    snprintf(plan->confirmation, sizeof(plan->confirmation),
+             "dedicated-fullscreen:exit:%s:%s:r%" PRIu64,
+             plan->window_ref, plan->child_id, topology->revision);
+}
+
 static void usage(FILE *out) {
     fputs("Usage:\n"
           "  synapse-workspaces status [--format text|json]\n"
@@ -102,6 +194,8 @@ static void usage(FILE *out) {
           "  synapse-workspaces apply create-child --base 1..4 --lifetime ephemeral|persistent --revision N --confirm TOKEN [--format text|json]\n"
           "  synapse-workspaces plan remove-child --id ID [--format text|json]\n"
           "  synapse-workspaces apply remove-child --id ID --revision N --confirm TOKEN [--format text|json]\n"
+          "  synapse-workspaces plan dedicated-fullscreen [--format text|json]\n"
+          "  synapse-workspaces apply dedicated-fullscreen --window-ref REF --revision N --confirm TOKEN [--format text|json]\n"
           "  synapse-workspaces activate base:1..4|CHILD_ID [--format text|json]\n"
           "  synapse-workspaces navigate up|down [--format text|json]\n"
           "  synapse-workspaces overview show|hide|dismiss [--format text|json]\n"
@@ -170,8 +264,9 @@ static void print_status(const sw_topology *topology, const sw_backend_snapshot 
                    sw_children_for_base(topology, base));
         }
         for (size_t i = 0; i < topology->child_count; i++)
-            printf("  %s base=%d lifetime=%s\n", topology->children[i].id,
-                   topology->children[i].base, sw_lifetime_name(topology->children[i].lifetime));
+            printf("  %s base=%d lifetime=%s purpose=%s\n", topology->children[i].id,
+                   topology->children[i].base, sw_lifetime_name(topology->children[i].lifetime),
+                   sw_child_purpose_name(topology->children[i].purpose));
         return;
     }
     printf("{\"schema\":\"%s\",\"revision\":%" PRIu64
@@ -195,14 +290,24 @@ static void print_status(const sw_topology *topology, const sw_backend_snapshot 
             fputs("{\"id\":", stdout); synapse_json_string(stdout, child->id);
             fputs(",\"workspace\":", stdout); synapse_json_string(stdout, child->workspace);
             fputs(",\"lifetime\":", stdout); synapse_json_string(stdout, sw_lifetime_name(child->lifetime));
+            fputs(",\"purpose\":", stdout); synapse_json_string(stdout, sw_child_purpose_name(child->purpose));
             printf(",\"present\":%s,\"windows\":%d}", child_observation ? "true" : "false",
                    child_observation ? child_observation->windows : 0);
         }
         fputs("]}", stdout);
     }
-    printf("],\"childCount\":%zu,\"limits\":{\"bases\":4,\"childrenTotal\":%d,\"childrenPerBase\":%d}}\n",
-           topology->child_count, SYNAPSE_WORKSPACES_MAX_CHILDREN,
-           SYNAPSE_WORKSPACES_MAX_CHILDREN_PER_BASE);
+    printf("],\"childCount\":%zu,\"dedicatedFullscreen\":", topology->child_count);
+    const sw_child *dedicated = NULL;
+    for (size_t i = 0; i < topology->child_count; i++)
+        if (topology->children[i].purpose == SW_CHILD_DEDICATED_FULLSCREEN)
+            dedicated = &topology->children[i];
+    if (dedicated) {
+        printf("{\"active\":true,\"base\":%d,\"childId\":", dedicated->base);
+        synapse_json_string(stdout, dedicated->id);
+        fputc('}', stdout);
+    } else fputs("{\"active\":false}", stdout);
+    printf(",\"limits\":{\"bases\":4,\"childrenTotal\":%d,\"childrenPerBase\":%d}}\n",
+           SYNAPSE_WORKSPACES_MAX_CHILDREN, SYNAPSE_WORKSPACES_MAX_CHILDREN_PER_BASE);
 }
 
 static void print_plan(const sw_plan *plan, sw_format format) {
@@ -213,6 +318,9 @@ static void print_plan(const sw_plan *plan, sw_format format) {
         if (plan->base) printf("Base: %d\n", plan->base);
         if (plan->child_id[0]) printf("Child: %s\n", plan->child_id);
         if (plan->workspace[0]) printf("Workspace: %s\n", plan->workspace);
+        if (plan->dedicated_operation != SW_DEDICATED_NONE)
+            printf("Operation: %s\nWindow reference: %s\n",
+                   sw_dedicated_operation_name(plan->dedicated_operation), plan->window_ref);
         if (plan->confirmation[0]) printf("Confirmation: %s\n", plan->confirmation);
         if (plan->reason[0]) printf("Reason: %s\n", plan->reason);
         return;
@@ -225,33 +333,59 @@ static void print_plan(const sw_plan *plan, sw_format format) {
     if (plan->base) printf(",\"base\":%d", plan->base);
     if (plan->child_id[0]) { fputs(",\"childId\":", stdout); synapse_json_string(stdout, plan->child_id); }
     if (plan->workspace[0]) { fputs(",\"workspace\":", stdout); synapse_json_string(stdout, plan->workspace); }
-    if (plan->action == SW_PLAN_CREATE_CHILD || plan->action == SW_PLAN_REMOVE_CHILD) {
+    if (plan->action == SW_PLAN_CREATE_CHILD || plan->action == SW_PLAN_REMOVE_CHILD
+        || plan->action == SW_PLAN_DEDICATED_FULLSCREEN) {
         fputs(",\"lifetime\":", stdout); synapse_json_string(stdout, sw_lifetime_name(plan->lifetime));
+    }
+    if (plan->action == SW_PLAN_DEDICATED_FULLSCREEN) {
+        fputs(",\"operation\":", stdout);
+        synapse_json_string(stdout, sw_dedicated_operation_name(plan->dedicated_operation));
+        fputs(",\"windowRef\":", stdout); synapse_json_string(stdout, plan->window_ref);
+        printf(",\"source\":\"base:%d\",\"target\":", plan->base);
+        if (plan->dedicated_operation == SW_DEDICATED_ENTER)
+            synapse_json_string(stdout, plan->child_id);
+        else {
+            char base_target[16];
+            snprintf(base_target, sizeof(base_target), "base:%d", plan->base);
+            synapse_json_string(stdout, base_target);
+        }
     }
     fputs(",\"effects\":[", stdout);
     if (plan->action == SW_PLAN_ENSURE_BASES)
         fputs("\"persist bases 1-4\",\"disable gesture-created bases\"", stdout);
     else if (plan->action == SW_PLAN_CREATE_CHILD)
         fputs("\"record child topology\",\"activate child workspace\"", stdout);
-    else fputs("\"remove empty child topology\"", stdout);
+    else if (plan->action == SW_PLAN_REMOVE_CHILD)
+        fputs("\"remove empty child topology\"", stdout);
+    else if (plan->dedicated_operation == SW_DEDICATED_ENTER)
+        fputs("\"create ephemeral child\",\"move active window\",\"activate child\",\"set fullscreen\"", stdout);
+    else
+        fputs("\"unset fullscreen\",\"restore window to base\",\"remove empty child\"", stdout);
     fputs("],\"confirmation\":", stdout); synapse_json_string(stdout, plan->confirmation);
     if (plan->reason[0]) { fputs(",\"reason\":", stdout); synapse_json_string(stdout, plan->reason); }
     fputs("}\n", stdout);
 }
 
-static void print_apply(sw_plan_action action, bool applied, uint64_t revision,
-                        const char *child_id, const char *error, sw_format format) {
+static void print_apply(const sw_plan *plan, bool applied, uint64_t revision,
+                        const char *error, sw_format format) {
     if (format == SW_TEXT) {
-        if (applied) printf("Applied: %s\nRevision: %" PRIu64 "\n", sw_action_name(action), revision);
+        if (applied) printf("Applied: %s\nRevision: %" PRIu64 "\n", sw_action_name(plan->action), revision);
         else if (error) fprintf(stderr, "Not applied: %s\n", error);
-        else printf("No change: %s\nRevision: %" PRIu64 "\n", sw_action_name(action), revision);
-        if (child_id && *child_id && (applied || !error)) printf("Child: %s\n", child_id);
+        else printf("No change: %s\nRevision: %" PRIu64 "\n", sw_action_name(plan->action), revision);
+        if (plan->child_id[0] && (applied || !error)) printf("Child: %s\n", plan->child_id);
+        if (plan->dedicated_operation != SW_DEDICATED_NONE && (applied || !error))
+            printf("Operation: %s\n", sw_dedicated_operation_name(plan->dedicated_operation));
         return;
     }
     printf("{\"schema\":\"%s\",\"action\":", SYNAPSE_WORKSPACES_SCHEMA_APPLY);
-    synapse_json_string(stdout, sw_action_name(action));
+    synapse_json_string(stdout, sw_action_name(plan->action));
     printf(",\"applied\":%s,\"revision\":%" PRIu64, applied ? "true" : "false", revision);
-    if (child_id && *child_id) { fputs(",\"childId\":", stdout); synapse_json_string(stdout, child_id); }
+    if (plan->child_id[0]) { fputs(",\"childId\":", stdout); synapse_json_string(stdout, plan->child_id); }
+    if (plan->dedicated_operation != SW_DEDICATED_NONE) {
+        fputs(",\"operation\":", stdout);
+        synapse_json_string(stdout, sw_dedicated_operation_name(plan->dedicated_operation));
+        fputs(",\"windowRef\":", stdout); synapse_json_string(stdout, plan->window_ref);
+    }
     if (error && *error) { fputs(",\"error\":", stdout); synapse_json_string(stdout, error); }
     fputs("}\n", stdout);
 }
@@ -272,6 +406,7 @@ typedef struct {
     sw_lifetime lifetime;
     bool lifetime_set;
     const char *id;
+    const char *window_ref;
     const char *confirm;
     uint64_t revision;
     bool revision_set;
@@ -301,6 +436,14 @@ static int parse_options(int argc, char **argv, int start, options *parsed) {
         } else if (strcmp(argv[i], "--id") == 0 && i + 1 < argc) {
             parsed->id = argv[++i];
             if (!*parsed->id || strlen(parsed->id) > SW_ID_MAX) return -1;
+        } else if (strcmp(argv[i], "--window-ref") == 0 && i + 1 < argc) {
+            parsed->window_ref = argv[++i];
+            if (strlen(parsed->window_ref) != 18
+                || strncmp(parsed->window_ref, "w-", 2) != 0) return -1;
+            for (size_t index = 2; index < 18; index++)
+                if (!((parsed->window_ref[index] >= '0' && parsed->window_ref[index] <= '9')
+                      || (parsed->window_ref[index] >= 'a'
+                          && parsed->window_ref[index] <= 'f'))) return -1;
         } else if (strcmp(argv[i], "--confirm") == 0 && i + 1 < argc) {
             parsed->confirm = argv[++i];
             if (strlen(parsed->confirm) > SW_TOKEN_MAX) return -1;
@@ -309,6 +452,165 @@ static int parse_options(int argc, char **argv, int start, options *parsed) {
             parsed->revision_set = true;
         } else return -1;
     }
+    return 0;
+}
+
+static int topology_remove_child(sw_topology *topology, const char *id) {
+    size_t index = topology ? topology->child_count : 0;
+    if (!topology || !id) return -1;
+    for (size_t i = 0; i < topology->child_count; i++)
+        if (strcmp(topology->children[i].id, id) == 0) { index = i; break; }
+    if (index == topology->child_count) return -1;
+    for (size_t i = index + 1; i < topology->child_count; i++)
+        topology->children[i - 1] = topology->children[i];
+    topology->child_count--;
+    return 0;
+}
+
+static void backend_return_to_base(const sw_window_observation *window, int base) {
+    char target[8];
+    snprintf(target, sizeof(target), "%d", base);
+    (void)sw_backend_set_fullscreen(window->address, false);
+    (void)sw_backend_move_window(window->address, target);
+    (void)sw_backend_dispatch_workspace(target);
+    (void)sw_backend_focus_window(window->address);
+}
+
+static void backend_return_to_child(const sw_window_observation *window,
+                                    const char *workspace) {
+    char target[SW_NAME_MAX + 6];
+    snprintf(target, sizeof(target), "name:%s", workspace);
+    (void)sw_backend_move_window(window->address, target);
+    (void)sw_backend_dispatch_workspace(target);
+    (void)sw_backend_focus_window(window->address);
+    (void)sw_backend_set_fullscreen(window->address, true);
+}
+
+static bool backend_window_matches(const char *window_ref, const char *workspace,
+                                   int fullscreen) {
+    sw_window_observation observed;
+    return sw_backend_active_window(&observed) == 0 && observed.available
+        && strcmp(observed.ref, window_ref) == 0
+        && strcmp(observed.workspace, workspace) == 0
+        && observed.fullscreen == fullscreen;
+}
+
+static int apply_dedicated(const options *arguments) {
+    int lock_fd = -1;
+    if (sw_lock_acquire(&lock_fd) != 0) {
+        perror("synapse-workspaces: lock");
+        return 1;
+    }
+    sw_topology topology;
+    if (sw_topology_load(&topology) != 0) {
+        perror("synapse-workspaces: state");
+        sw_lock_release(lock_fd);
+        return 1;
+    }
+    sw_backend_snapshot snapshot;
+    sw_window_observation window;
+    (void)sw_backend_snapshot_load(&snapshot);
+    (void)sw_backend_active_window(&window);
+    sw_plan plan;
+    sw_plan_build_dedicated(&topology, &snapshot, &window, &plan);
+    if (!arguments->revision_set || !arguments->confirm || !arguments->window_ref) {
+        fputs("synapse-workspaces: --window-ref, --revision and exact --confirm are required\n",
+              stderr);
+        sw_lock_release(lock_fd);
+        return 2;
+    }
+    if (arguments->revision != topology.revision) {
+        fputs("synapse-workspaces: topology revision changed\n", stderr);
+        sw_lock_release(lock_fd);
+        return 4;
+    }
+    if (!window.available || strcmp(arguments->window_ref, window.ref) != 0
+        || strcmp(arguments->window_ref, plan.window_ref) != 0) {
+        fputs("synapse-workspaces: active window changed\n", stderr);
+        sw_lock_release(lock_fd);
+        return 4;
+    }
+    if (!plan.ready || strcmp(arguments->confirm, plan.confirmation) != 0) {
+        fputs(plan.ready ? "synapse-workspaces: confirmation does not match plan\n"
+                         : "synapse-workspaces: plan is not ready\n", stderr);
+        sw_lock_release(lock_fd);
+        return 2;
+    }
+    bool old_existed = state_file_exists();
+    sw_topology old = topology;
+    sw_topology desired = topology;
+    bool reload = getenv("HYPRLAND_INSTANCE_SIGNATURE") != NULL;
+    char reason[SW_REASON_MAX + 1] = "";
+    if (plan.dedicated_operation == SW_DEDICATED_ENTER) {
+        sw_child child;
+        if (sw_make_child(&desired, plan.base, SW_EPHEMERAL, &child) != 0) {
+            sw_lock_release(lock_fd);
+            return 1;
+        }
+        child.purpose = SW_CHILD_DEDICATED_FULLSCREEN;
+        snprintf(child.window_ref, sizeof(child.window_ref), "%s", plan.window_ref);
+        desired.children[desired.child_count++] = child;
+        desired.next_ordinal++;
+        desired.revision++;
+        if (sw_topology_save(&desired) != 0
+            || sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
+            (void)restore_topology(&old, old_existed);
+            (void)sw_config_apply(&old, reload, reason, sizeof(reason));
+            print_apply(&plan, false, old.revision,
+                        "could not record dedicated child", arguments->format);
+            sw_lock_release(lock_fd);
+            return 1;
+        }
+        char target[SW_NAME_MAX + 6];
+        snprintf(target, sizeof(target), "name:%s", plan.workspace);
+        if (sw_backend_move_window(window.address, target) != 0
+            || sw_backend_dispatch_workspace(target) != 0
+            || sw_backend_focus_window(window.address) != 0
+            || sw_backend_set_fullscreen(window.address, true) != 0
+            || !backend_window_matches(plan.window_ref, plan.workspace, 2)) {
+            backend_return_to_base(&window, plan.base);
+            (void)restore_topology(&old, old_existed);
+            (void)sw_config_apply(&old, reload, reason, sizeof(reason));
+            print_apply(&plan, false, old.revision,
+                        "dedicated fullscreen failed; recovery attempted", arguments->format);
+            sw_lock_release(lock_fd);
+            return 1;
+        }
+        print_apply(&plan, true, desired.revision, NULL, arguments->format);
+        sw_lock_release(lock_fd);
+        return 0;
+    }
+    if (plan.dedicated_operation != SW_DEDICATED_EXIT
+        || topology_remove_child(&desired, plan.child_id) != 0) {
+        sw_lock_release(lock_fd);
+        return 4;
+    }
+    char base_target[8];
+    snprintf(base_target, sizeof(base_target), "%d", plan.base);
+    if (sw_backend_set_fullscreen(window.address, false) != 0
+        || sw_backend_move_window(window.address, base_target) != 0
+        || sw_backend_dispatch_workspace(base_target) != 0
+        || sw_backend_focus_window(window.address) != 0
+        || !backend_window_matches(plan.window_ref, base_target, 0)) {
+        backend_return_to_child(&window, plan.workspace);
+        print_apply(&plan, false, old.revision,
+                    "window restoration failed; dedicated child retained", arguments->format);
+        sw_lock_release(lock_fd);
+        return 1;
+    }
+    desired.revision++;
+    if (sw_topology_save(&desired) != 0
+        || sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
+        (void)restore_topology(&old, old_existed);
+        (void)sw_config_apply(&old, reload, reason, sizeof(reason));
+        backend_return_to_child(&window, plan.workspace);
+        print_apply(&plan, false, old.revision,
+                    "could not remove dedicated child; window restored", arguments->format);
+        sw_lock_release(lock_fd);
+        return 1;
+    }
+    print_apply(&plan, true, desired.revision, NULL, arguments->format);
+    sw_lock_release(lock_fd);
     return 0;
 }
 
@@ -348,7 +650,7 @@ static int apply_plan(sw_plan_action action, const options *arguments) {
         return 2;
     }
     if (!plan.changed) {
-        print_apply(action, false, topology.revision, plan.child_id, NULL, arguments->format);
+        print_apply(&plan, false, topology.revision, NULL, arguments->format);
         sw_lock_release(lock_fd);
         return 0;
     }
@@ -389,7 +691,7 @@ static int apply_plan(sw_plan_action action, const options *arguments) {
     bool reload = getenv("HYPRLAND_INSTANCE_SIGNATURE") != NULL;
     if (sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
         (void)restore_topology(&old, old_existed);
-        print_apply(action, false, old.revision, plan.child_id, reason, arguments->format);
+        print_apply(&plan, false, old.revision, reason, arguments->format);
         sw_lock_release(lock_fd);
         return 1;
     }
@@ -399,13 +701,13 @@ static int apply_plan(sw_plan_action action, const options *arguments) {
         if (sw_backend_dispatch_workspace(target) != 0) {
             (void)restore_topology(&old, old_existed);
             (void)sw_config_apply(&old, reload, reason, sizeof(reason));
-            print_apply(action, false, old.revision, plan.child_id,
+            print_apply(&plan, false, old.revision,
                         "workspace activation failed; topology restored", arguments->format);
             sw_lock_release(lock_fd);
             return 1;
         }
     }
-    print_apply(action, true, desired.revision, plan.child_id, NULL, arguments->format);
+    print_apply(&plan, true, desired.revision, NULL, arguments->format);
     sw_lock_release(lock_fd);
     return 0;
 }
@@ -513,8 +815,8 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "status") == 0) {
         options arguments;
         if (parse_options(argc, argv, 2, &arguments) != 0 || arguments.base
-            || arguments.lifetime_set || arguments.id || arguments.confirm
-            || arguments.revision_set) { usage(stderr); return 2; }
+            || arguments.lifetime_set || arguments.id || arguments.window_ref
+            || arguments.confirm || arguments.revision_set) { usage(stderr); return 2; }
         sw_topology topology;
         if (sw_topology_load(&topology) != 0) { perror("synapse-workspaces: state"); return 1; }
         sw_backend_snapshot snapshot;
@@ -528,30 +830,47 @@ int main(int argc, char **argv) {
         if (strcmp(argv[2], "ensure-bases") == 0) action = SW_PLAN_ENSURE_BASES;
         else if (strcmp(argv[2], "create-child") == 0) action = SW_PLAN_CREATE_CHILD;
         else if (strcmp(argv[2], "remove-child") == 0) action = SW_PLAN_REMOVE_CHILD;
+        else if (strcmp(argv[2], "dedicated-fullscreen") == 0)
+            action = SW_PLAN_DEDICATED_FULLSCREEN;
         else { usage(stderr); return 2; }
         options arguments;
         bool applying = strcmp(argv[1], "apply") == 0;
         if (parse_options(argc, argv, 3, &arguments) != 0
             || (!applying && (arguments.confirm || arguments.revision_set))
             || (action == SW_PLAN_CREATE_CHILD
-                && (!arguments.base || !arguments.lifetime_set || arguments.id))
+                && (!arguments.base || !arguments.lifetime_set || arguments.id
+                    || arguments.window_ref))
             || (action == SW_PLAN_REMOVE_CHILD
-                && (!arguments.id || arguments.base || arguments.lifetime_set))
+                && (!arguments.id || arguments.base || arguments.lifetime_set
+                    || arguments.window_ref))
             || (action == SW_PLAN_ENSURE_BASES
-                && (arguments.base || arguments.lifetime_set || arguments.id))) {
+                && (arguments.base || arguments.lifetime_set || arguments.id
+                    || arguments.window_ref))
+            || (action == SW_PLAN_DEDICATED_FULLSCREEN
+                && (arguments.base || arguments.lifetime_set || arguments.id
+                    || (applying && !arguments.window_ref)
+                    || (!applying && arguments.window_ref)))) {
             usage(stderr); return 2;
         }
-        if (applying) return apply_plan(action, &arguments);
+        if (applying)
+            return action == SW_PLAN_DEDICATED_FULLSCREEN
+                ? apply_dedicated(&arguments) : apply_plan(action, &arguments);
         sw_topology topology;
         if (sw_topology_load(&topology) != 0) { perror("synapse-workspaces: state"); return 1; }
         sw_plan plan;
         if (action == SW_PLAN_ENSURE_BASES) sw_plan_build_ensure(&topology, &plan);
         else if (action == SW_PLAN_CREATE_CHILD)
             sw_plan_build_create(&topology, arguments.base, arguments.lifetime, &plan);
-        else {
+        else if (action == SW_PLAN_REMOVE_CHILD) {
             sw_backend_snapshot snapshot;
             (void)sw_backend_snapshot_load(&snapshot);
             sw_plan_build_remove(&topology, &snapshot, arguments.id, &plan);
+        } else {
+            sw_backend_snapshot snapshot;
+            sw_window_observation window;
+            (void)sw_backend_snapshot_load(&snapshot);
+            (void)sw_backend_active_window(&window);
+            sw_plan_build_dedicated(&topology, &snapshot, &window, &plan);
         }
         print_plan(&plan, arguments.format);
         return plan.ready ? 0 : 3;
@@ -560,8 +879,8 @@ int main(int argc, char **argv) {
         if (argc < 3) { usage(stderr); return 2; }
         options arguments;
         if (parse_options(argc, argv, 3, &arguments) != 0 || arguments.base
-            || arguments.lifetime_set || arguments.id || arguments.confirm
-            || arguments.revision_set) { usage(stderr); return 2; }
+            || arguments.lifetime_set || arguments.id || arguments.window_ref
+            || arguments.confirm || arguments.revision_set) { usage(stderr); return 2; }
         sw_topology topology;
         if (sw_topology_load(&topology) != 0) { perror("synapse-workspaces: state"); return 1; }
         return activate_target(&topology, argv[2], arguments.format);
@@ -574,8 +893,8 @@ int main(int argc, char **argv) {
         }
         options arguments;
         if (parse_options(argc, argv, 3, &arguments) != 0 || arguments.base
-            || arguments.lifetime_set || arguments.id || arguments.confirm
-            || arguments.revision_set) { usage(stderr); return 2; }
+            || arguments.lifetime_set || arguments.id || arguments.window_ref
+            || arguments.confirm || arguments.revision_set) { usage(stderr); return 2; }
         if (strcmp(argv[2], "dismiss") == 0) {
             int dismissed = sw_backend_overview_dismiss();
             if (dismissed < 0) {
@@ -605,8 +924,8 @@ int main(int argc, char **argv) {
         }
         options arguments;
         if (parse_options(argc, argv, 3, &arguments) != 0 || arguments.base
-            || arguments.lifetime_set || arguments.id || arguments.confirm
-            || arguments.revision_set) { usage(stderr); return 2; }
+            || arguments.lifetime_set || arguments.id || arguments.window_ref
+            || arguments.confirm || arguments.revision_set) { usage(stderr); return 2; }
         sw_topology topology;
         if (sw_topology_load(&topology) != 0) { perror("synapse-workspaces: state"); return 1; }
         return navigate(&topology, argv[2], arguments.format);

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.4
+
+- Add guarded dedicated fullscreen enter/exit over an ephemeral vertical child.
+- Revalidate an opaque active-window reference and topology revision at apply.
+- Restore the exact managed window to its base and remove the empty child.
+- Add internal state v2 child purposes with legacy v1 read compatibility.
+
 ## 0.1.0-alpha.3
 
 - Emit bounded best-effort Quickshell transition feedback after successful

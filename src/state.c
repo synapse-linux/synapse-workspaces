@@ -146,6 +146,13 @@ static bool valid_workspace(const char *workspace, int base, unsigned ordinal) {
     return written > 0 && (size_t)written < sizeof(expected) && strcmp(expected, workspace) == 0;
 }
 
+static bool valid_window_ref(const char *value) {
+    if (!value || strlen(value) != 18 || value[0] != 'w' || value[1] != '-') return false;
+    for (size_t i = 2; i < 18; i++)
+        if (!isxdigit((unsigned char)value[i]) || isupper((unsigned char)value[i])) return false;
+    return true;
+}
+
 int sw_topology_load(sw_topology *topology) {
     if (!topology) {
         errno = EINVAL;
@@ -186,7 +193,8 @@ int sw_topology_load(sw_topology *topology) {
     json_object *schema = NULL, *revision = NULL, *next = NULL, *children = NULL;
     bool ok = json_object_object_get_ex(root, "schema", &schema)
         && json_object_is_type(schema, json_type_string)
-        && strcmp(json_object_get_string(schema), SYNAPSE_WORKSPACES_SCHEMA_STATE) == 0
+        && (strcmp(json_object_get_string(schema), SYNAPSE_WORKSPACES_SCHEMA_STATE) == 0
+            || strcmp(json_object_get_string(schema), SYNAPSE_WORKSPACES_SCHEMA_STATE_V1) == 0)
         && json_object_object_get_ex(root, "revision", &revision)
         && json_object_is_type(revision, json_type_int)
         && json_object_get_int64(revision) >= 0
@@ -198,14 +206,18 @@ int sw_topology_load(sw_topology *topology) {
         && json_object_is_type(children, json_type_array)
         && json_object_array_length(children) <= SYNAPSE_WORKSPACES_MAX_CHILDREN;
     if (!ok) goto invalid;
+    bool state_v2 = strcmp(json_object_get_string(schema),
+                           SYNAPSE_WORKSPACES_SCHEMA_STATE) == 0;
     topology->revision = (uint64_t)json_object_get_int64(revision);
     topology->next_ordinal = (unsigned)json_object_get_int64(next);
     topology->child_count = json_object_array_length(children);
     unsigned maximum_ordinal = 0;
+    size_t dedicated_count = 0;
     size_t per_base[SYNAPSE_WORKSPACES_BASE_COUNT + 1] = {0};
     for (size_t i = 0; i < topology->child_count; i++) {
         json_object *entry = json_object_array_get_idx(children, i);
-        json_object *id = NULL, *workspace = NULL, *base = NULL, *ordinal = NULL, *lifetime = NULL;
+        json_object *id = NULL, *workspace = NULL, *base = NULL, *ordinal = NULL,
+                    *lifetime = NULL, *purpose = NULL, *window_ref = NULL;
         if (!entry || !json_object_is_type(entry, json_type_object)
             || !json_object_object_get_ex(entry, "id", &id)
             || !json_object_is_type(id, json_type_string)
@@ -222,6 +234,26 @@ int sw_topology_load(sw_topology *topology) {
         const char *id_value = json_object_get_string(id);
         const char *workspace_value = json_object_get_string(workspace);
         const char *lifetime_value = json_object_get_string(lifetime);
+        sw_child_purpose purpose_value = SW_CHILD_GENERAL;
+        const char *window_ref_value = NULL;
+        bool has_purpose = json_object_object_get_ex(entry, "purpose", &purpose);
+        bool has_window_ref = json_object_object_get_ex(entry, "windowRef", &window_ref);
+        if (has_purpose) {
+            if (!state_v2 || !json_object_is_type(purpose, json_type_string)) goto invalid;
+            const char *text = json_object_get_string(purpose);
+            if (strcmp(text, "general") == 0) purpose_value = SW_CHILD_GENERAL;
+            else if (strcmp(text, "dedicated-fullscreen") == 0)
+                purpose_value = SW_CHILD_DEDICATED_FULLSCREEN;
+            else goto invalid;
+        }
+        if (has_window_ref) {
+            if (!state_v2 || !json_object_is_type(window_ref, json_type_string)) goto invalid;
+            window_ref_value = json_object_get_string(window_ref);
+        }
+        if ((purpose_value == SW_CHILD_DEDICATED_FULLSCREEN
+             && (strcmp(lifetime_value, "ephemeral") != 0
+                 || !has_window_ref || !valid_window_ref(window_ref_value)))
+            || (purpose_value == SW_CHILD_GENERAL && has_window_ref)) goto invalid;
         if (base_value < 1 || base_value > SYNAPSE_WORKSPACES_BASE_COUNT
             || ordinal_value < 1 || ordinal_value > 1000000
             || !valid_child_id(id_value, base_value, (unsigned)ordinal_value)
@@ -234,6 +266,11 @@ int sw_topology_load(sw_topology *topology) {
         child->base = base_value;
         child->ordinal = (unsigned)ordinal_value;
         child->lifetime = strcmp(lifetime_value, "persistent") == 0 ? SW_PERSISTENT : SW_EPHEMERAL;
+        child->purpose = purpose_value;
+        if (purpose_value == SW_CHILD_DEDICATED_FULLSCREEN && ++dedicated_count > 1)
+            goto invalid;
+        if (window_ref_value)
+            snprintf(child->window_ref, sizeof(child->window_ref), "%s", window_ref_value);
         if (++per_base[base_value] > SYNAPSE_WORKSPACES_MAX_CHILDREN_PER_BASE) goto invalid;
         if (child->ordinal > maximum_ordinal) maximum_ordinal = child->ordinal;
         for (size_t previous = 0; previous < i; previous++)
@@ -262,7 +299,12 @@ int sw_topology_render(const sw_topology *topology, char **data_out, size_t *siz
         errno = ENOMEM;
         return -1;
     }
-    json_object_object_add(root, "schema", json_object_new_string(SYNAPSE_WORKSPACES_SCHEMA_STATE));
+    bool state_v2 = false;
+    for (size_t i = 0; i < topology->child_count; i++)
+        if (topology->children[i].purpose == SW_CHILD_DEDICATED_FULLSCREEN)
+            state_v2 = true;
+    json_object_object_add(root, "schema", json_object_new_string(
+        state_v2 ? SYNAPSE_WORKSPACES_SCHEMA_STATE : SYNAPSE_WORKSPACES_SCHEMA_STATE_V1));
     json_object_object_add(root, "revision", json_object_new_int64((int64_t)topology->revision));
     json_object_object_add(root, "nextOrdinal", json_object_new_int64(topology->next_ordinal));
     for (size_t i = 0; i < topology->child_count; i++) {
@@ -279,6 +321,10 @@ int sw_topology_render(const sw_topology *topology, char **data_out, size_t *siz
         json_object_object_add(entry, "base", json_object_new_int(child->base));
         json_object_object_add(entry, "ordinal", json_object_new_int64(child->ordinal));
         json_object_object_add(entry, "lifetime", json_object_new_string(sw_lifetime_name(child->lifetime)));
+        if (state_v2)
+            json_object_object_add(entry, "purpose", json_object_new_string(sw_child_purpose_name(child->purpose)));
+        if (child->purpose == SW_CHILD_DEDICATED_FULLSCREEN)
+            json_object_object_add(entry, "windowRef", json_object_new_string(child->window_ref));
         json_object_array_add(children, entry);
     }
     json_object_object_add(root, "children", children);

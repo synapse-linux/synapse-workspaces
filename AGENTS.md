@@ -11,6 +11,8 @@
 - JSON schemas use `synapse.workspaces.* /v1`; human text is never parsed by GUI clients.
 - Status remains available headlessly and reports backend availability explicitly.
 - Empty ephemeral children may be removed; persistent or occupied children require an explicit reviewed plan.
+- Dedicated fullscreen may act only on a revalidated opaque active-window reference from a base, creates one purpose-marked ephemeral child, and restores that exact window to the source base before removing the child.
+- Window titles, classes and application-provided strings never enter compositor commands, confirmations, logs or status JSON.
 - Exactly four base workspaces remain persistent and gesture-created horizontal workspaces remain disabled.
 - Three-finger horizontal navigation belongs to bases; three-finger vertical navigation belongs to base/child topology; four-finger vertical gestures remain owned by `synapse-surface`.
 - Never restart Hyprland, change Wi-Fi, terminate unrelated windows or disrupt Harness sessions during development.

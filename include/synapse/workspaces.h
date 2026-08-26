@@ -2,7 +2,7 @@
 #ifndef SYNAPSE_WORKSPACES_H
 #define SYNAPSE_WORKSPACES_H
 
-#define SYNAPSE_WORKSPACES_VERSION "0.1.0-alpha.3"
+#define SYNAPSE_WORKSPACES_VERSION "0.1.0-alpha.4"
 #define SYNAPSE_WORKSPACES_BASE_COUNT 4
 #define SYNAPSE_WORKSPACES_MAX_CHILDREN 32
 #define SYNAPSE_WORKSPACES_MAX_CHILDREN_PER_BASE 8
@@ -11,6 +11,7 @@
 #define SYNAPSE_WORKSPACES_SCHEMA_PLAN "synapse.workspaces.plan/v1"
 #define SYNAPSE_WORKSPACES_SCHEMA_APPLY "synapse.workspaces.apply/v1"
 #define SYNAPSE_WORKSPACES_SCHEMA_ACTION "synapse.workspaces.action/v1"
-#define SYNAPSE_WORKSPACES_SCHEMA_STATE "synapse.workspaces.state/v1"
+#define SYNAPSE_WORKSPACES_SCHEMA_STATE "synapse.workspaces.state/v2"
+#define SYNAPSE_WORKSPACES_SCHEMA_STATE_V1 "synapse.workspaces.state/v1"
 
 #endif

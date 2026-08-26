@@ -32,6 +32,12 @@ synapse-workspaces navigate down --format json
 synapse-workspaces activate base:3 --format json
 synapse-workspaces overview show --format json
 synapse-workspaces overview dismiss --format json
+
+synapse-workspaces plan dedicated-fullscreen --format json
+synapse-workspaces apply dedicated-fullscreen \
+  --window-ref w-0123456789abcdef --revision 5 \
+  --confirm dedicated-fullscreen:enter:w-0123456789abcdef:b1-c3:r5 \
+  --format json
 ```
 
 Topology mutations use revision-checked plan/apply. Focus navigation is a
@@ -71,11 +77,11 @@ publication and restored if reload fails.
 - 256 KiB backend output;
 - 2 second Hyprland subprocess timeout.
 
-## Alpha 3 boundary
+## Alpha 4 boundary
 
-Alpha 3 adds best-effort semantic transition feedback after successful vertical
-navigation. Conditional overview dismissal still prevents a close gesture from
-revealing another surface. This repository remains the topology and action
-authority; Quickshell presentation, physical Mission Control binding,
-dedicated-fullscreen transactions and automatic ephemeral cleanup remain
-separate consumers.
+Alpha 4 adds revision- and active-window-checked dedicated fullscreen. Entering
+creates one ephemeral vertical child from a base, moves the exact active normal
+window there and sets compositor fullscreen. Invoking the same contract from
+that managed child restores the same window to its base and removes the empty
+child. Only one dedicated session is allowed; titles never enter commands or
+JSON. Automatic cleanup after an application closes remains future work.
