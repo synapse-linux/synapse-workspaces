@@ -41,6 +41,61 @@ value=json.load(open(sys.argv[1])); print(json.dumps([value] if value.get('addre
 PY
     fi
     ;;
+  'dispatch hl.dsp.no_op()')
+    [[ -e $SW_FAKE_BACKEND/native-lua ]]
+    printf 'lua-probe\n' >>"$SW_FAKE_BACKEND/calls"
+    printf 'ok\n'
+    ;;
+  'dispatch hl.'*)
+    [[ -e $SW_FAKE_BACKEND/native-lua ]]
+    expression=${2:?expression}
+    if [[ -e $SW_FAKE_BACKEND/native-reject-move && $expression == hl.dsp.window.move\(* ]]; then
+      printf 'dispatcher rejected\n'
+      exit 0
+    fi
+    python - "$SW_FAKE_BACKEND/workspaces.json" "$SW_FAKE_BACKEND/current" \
+      "$SW_FAKE_BACKEND/activewindow.json" "$SW_FAKE_BACKEND/calls" \
+      "$SW_FAKE_BACKEND/fail-fullscreen" "$expression" <<'PY'
+import json,re,sys
+workspaces_path,current_path,window_path,calls_path,fail_path,expression=sys.argv[1:]
+workspaces=json.load(open(workspaces_path)); window=json.load(open(window_path))
+workspace=re.fullmatch(r'hl\.dsp\.focus\(\{ workspace = "([^"]+)" \}\)',expression)
+move=re.fullmatch(r'hl\.dsp\.window\.move\(\{ workspace = "([^"]+)", follow = false, window = "address:(0x[0-9A-Fa-f]+)" \}\)',expression)
+focus=re.fullmatch(r'hl\.dsp\.focus\(\{ window = "address:(0x[0-9A-Fa-f]+)" \}\)',expression)
+fullscreen=re.fullmatch(r'hl\.dsp\.window\.fullscreen\(\{ mode = "fullscreen", action = "(set|unset)", window = "address:(0x[0-9A-Fa-f]+)" \}\)',expression)
+if workspace:
+    target=workspace.group(1); name=target[5:] if target.startswith('name:') else target
+    match=next((x for x in workspaces if x['name']==name),None)
+    if match is None:
+        match={'id':-100-len(workspaces),'name':name,'windows':0}; workspaces.append(match)
+    open(current_path,'w').write(name+'\n')
+elif move:
+    target,address=move.groups(); assert address==window['address']
+    name=target[5:] if target.startswith('name:') else target
+    source=window['workspace']['name']
+    for item in workspaces:
+        if item['name']==source: item['windows']=max(0,item['windows']-1)
+    match=next((x for x in workspaces if x['name']==name),None)
+    if match is None:
+        match={'id':-100-len(workspaces),'name':name,'windows':0}; workspaces.append(match)
+    match['windows']+=1
+    workspaces=[x for x in workspaces if x['windows'] or not x['name'].startswith('synapse-child-') or x['name']==name]
+    window['workspace']={'id':match['id'],'name':match['name']}
+elif focus:
+    assert focus.group(1)==window['address']
+elif fullscreen:
+    action,address=fullscreen.groups(); assert address==window['address']
+    if action=='set' and __import__('os').path.exists(fail_path): raise SystemExit(1)
+    value=2 if action=='set' else 0
+    window['fullscreen']=value; window['fullscreenClient']=value
+else:
+    raise SystemExit(2)
+open(workspaces_path,'w').write(json.dumps(workspaces))
+open(window_path,'w').write(json.dumps(window))
+with open(calls_path,'a') as stream: stream.write('lua '+expression+'\n')
+print('ok')
+PY
+    ;;
   'dispatch workspace')
     target=${3:?target}
     python - "$SW_FAKE_BACKEND/workspaces.json" "$SW_FAKE_BACKEND/current" "$target" <<'PY'
@@ -76,6 +131,7 @@ window['workspace']={'id':match['id'],'name':match['name']}
 open(path,'w').write(json.dumps(items)); open(window_path,'w').write(json.dumps(window))
 PY
     printf 'move %s\n' "$target" >>"$SW_FAKE_BACKEND/calls"
+    printf 'ok\n'
     ;;
   'dispatch focuswindow')
     selector=${3:?selector}
@@ -84,6 +140,7 @@ import json,sys
 window=json.load(open(sys.argv[1])); assert sys.argv[2]=='address:'+window['address']
 PY
     printf 'focus\n' >>"$SW_FAKE_BACKEND/calls"
+    printf 'ok\n'
     ;;
   'dispatch fullscreen')
     mode=${3:?mode}
@@ -97,6 +154,7 @@ window['fullscreen']=value; window['fullscreenClient']=value
 open(path,'w').write(json.dumps(window))
 PY
     printf 'fullscreen %s\n' "$mode" >>"$SW_FAKE_BACKEND/calls"
+    printf 'ok\n'
     ;;
   'reload '|'reload') printf 'reload\n' >>"$SW_FAKE_BACKEND/calls" ;;
   *) exit 2 ;;
@@ -162,7 +220,7 @@ expect_fail() { if "$@" >/dev/null 2>&1; then echo "expected failure: $*" >&2; e
 expect_exit() { local wanted=$1; shift; set +e; "$@" >/dev/null 2>&1; local actual=$?; set -e; [[ $actual == "$wanted" ]] || { echo "expected exit $wanted, got $actual: $*" >&2; exit 1; }; }
 json_assert() { python -c "import json,sys;j=json.load(sys.stdin);$1"; }
 
-"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.6'
+"$binary" --version | grep -Fqx 'synapse-workspaces 0.1.0-alpha.7'
 SYNAPSE_WORKSPACES_HYPRCTL=/nonexistent "$binary" status --format json \
   | json_assert 'assert j["schema"]=="synapse.workspaces.status/v1" and j["backendAvailable"] is False and j["baseCount"]==4'
 plan=$($binary plan ensure-bases --format json)
@@ -283,8 +341,14 @@ failure_plan=$($binary plan dedicated-fullscreen --format json)
 failure_ref=$(printf '%s' "$failure_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
 failure_confirm="dedicated-fullscreen:enter:${failure_ref}:b1-c4:r7"
 touch "$root/backend/fail-fullscreen"
-expect_exit 1 "$binary" apply dedicated-fullscreen --window-ref "$failure_ref" \
-  --revision 7 --confirm "$failure_confirm" --format json
+set +e
+failure_result=$($binary apply dedicated-fullscreen --window-ref "$failure_ref" \
+  --revision 7 --confirm "$failure_confirm" --format json)
+failure_status=$?
+set -e
+[[ $failure_status == 1 ]]
+printf '%s' "$failure_result" \
+  | json_assert 'assert j["applied"] is False and j["revision"]==7 and j["reasonId"]=="synapse.workspaces.error.set-fullscreen" and j["error"]=="could not set dedicated fullscreen"'
 rm "$root/backend/fail-fullscreen"
 $binary status --format json | json_assert 'assert j["revision"]==7 and j["childCount"]==0 and j["current"]=={"kind":"base","base":1} and j["dedicatedFullscreen"]=={"active":False}'
 python - "$root/backend/activewindow.json" <<'PY'
@@ -626,5 +690,64 @@ SYNAPSE_WORKSPACES_STATE="$root/state-link/topology.json" expect_fail "$binary" 
 expect_fail "$binary" status --base 2
 expect_fail "$binary" plan ensure-bases --revision 5
 expect_fail "$binary" activate base:1 --id ignored
+
+# Production native-Lua Hyprland uses typed dispatcher expressions. Reset the
+# fixture and prove auto-detection plus a complete dedicated enter/exit cycle.
+rm -f "$SYNAPSE_WORKSPACES_STATE" "$SYNAPSE_WORKSPACES_CONFIG" \
+  "$root/backend/clients.json" "$root/backend/window-closed" \
+  "$root/backend/fail-fullscreen"
+cat >"$root/backend/workspaces.json" <<'JSON'
+[{"id":1,"name":"1","windows":1},{"id":2,"name":"2","windows":0},{"id":3,"name":"3","windows":0},{"id":4,"name":"4","windows":0}]
+JSON
+printf '1\n' >"$root/backend/current"
+cat >"$root/backend/activewindow.json" <<'JSON'
+{"address":"0xabc123","mapped":true,"hidden":false,"pinned":false,"workspace":{"id":1,"name":"1"},"pid":4242,"fullscreen":0,"fullscreenClient":0,"stableId":"stable-test-1"}
+JSON
+: >"$root/backend/calls"
+: >"$root/backend/native-lua"
+$binary apply ensure-bases --revision 0 --confirm ensure-bases:r0 --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==1'
+lua_plan=$($binary plan dedicated-fullscreen --format json)
+lua_ref=$(printf '%s' "$lua_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+printf '%s' "$lua_plan" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="enter" and j["childId"]=="b1-c1" and j["expectedRevision"]==1'
+$binary apply dedicated-fullscreen --window-ref "$lua_ref" --revision 1 \
+  --confirm "dedicated-fullscreen:enter:${lua_ref}:b1-c1:r1" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==2 and j["operation"]=="enter"'
+[[ $(cat "$root/backend/current") == synapse-child-b1-c1 ]]
+grep -Fq 'lua hl.dsp.window.move({ workspace = "name:synapse-child-b1-c1", follow = false, window = "address:0xabc123" })' "$root/backend/calls"
+grep -Fq 'lua hl.dsp.focus({ workspace = "name:synapse-child-b1-c1" })' "$root/backend/calls"
+grep -Fq 'lua hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "address:0xabc123" })' "$root/backend/calls"
+lua_exit=$($binary plan dedicated-fullscreen --format json)
+printf '%s' "$lua_exit" \
+  | json_assert 'assert j["ready"] is True and j["operation"]=="exit" and j["expectedRevision"]==2'
+$binary apply dedicated-fullscreen --window-ref "$lua_ref" --revision 2 \
+  --confirm "dedicated-fullscreen:exit:${lua_ref}:b1-c1:r2" --format json \
+  | json_assert 'assert j["applied"] is True and j["revision"]==3 and j["operation"]=="exit"'
+[[ $(cat "$root/backend/current") == 1 ]]
+grep -Fq 'lua hl.dsp.window.fullscreen({ mode = "fullscreen", action = "unset", window = "address:0xabc123" })' "$root/backend/calls"
+grep -Fq 'lua hl.dsp.window.move({ workspace = "1", follow = false, window = "address:0xabc123" })' "$root/backend/calls"
+grep -Fq 'lua hl.dsp.focus({ workspace = "1" })' "$root/backend/calls"
+! grep -Eq '^(move|focus|fullscreen) ' "$root/backend/calls"
+
+# Exit status zero is insufficient: a native dispatcher mutation must acknowledge exact ok.
+reject_plan=$($binary plan dedicated-fullscreen --format json)
+reject_ref=$(printf '%s' "$reject_plan" | python -c 'import json,sys; print(json.load(sys.stdin)["windowRef"])')
+touch "$root/backend/native-reject-move"
+set +e
+reject_result=$($binary apply dedicated-fullscreen --window-ref "$reject_ref" --revision 3 \
+  --confirm "dedicated-fullscreen:enter:${reject_ref}:b1-c2:r3" --format json)
+reject_status=$?
+set -e
+[[ $reject_status == 1 ]]
+printf '%s' "$reject_result" \
+  | json_assert 'assert j["applied"] is False and j["revision"]==3 and j["reasonId"]=="synapse.workspaces.error.move-window"'
+rm "$root/backend/native-reject-move"
+$binary status --format json \
+  | json_assert 'assert j["revision"]==3 and j["childCount"]==0 and j["current"]=={"kind":"base","base":1}'
+
+SYNAPSE_WORKSPACES_HYPR_DISPATCH=invalid expect_exit 3 \
+  "$binary" activate base:1 --format json
+rm "$root/backend/native-lua"
 
 echo 'synapse-workspaces tests: PASS'

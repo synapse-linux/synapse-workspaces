@@ -60,7 +60,21 @@ fullscreen additionally requires the opaque `--window-ref`; the active window
 is re-read and compared immediately before mutation. Revision or window drift
 exits with code 4. Missing optional compositor capability exits with code 3.
 State/config publication is atomic and compositor/topology rollback is attempted
-before an error is returned.
+before an error is returned. A structurally valid failed dedicated apply adds one
+locale-neutral `reasonId` from this bounded set:
+
+- `synapse.workspaces.error.state-write`;
+- `synapse.workspaces.error.config-apply`;
+- `synapse.workspaces.error.move-window`;
+- `synapse.workspaces.error.activate-workspace`;
+- `synapse.workspaces.error.focus-window`;
+- `synapse.workspaces.error.set-fullscreen`;
+- `synapse.workspaces.error.verify-fullscreen`;
+- `synapse.workspaces.error.unset-fullscreen`;
+- `synapse.workspaces.error.verify-restoration`.
+
+GUI clients map these identifiers to presentation text and never parse the
+optional human `error` field.
 
 ## `synapse.workspaces.action/v1`
 

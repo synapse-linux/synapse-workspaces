@@ -397,8 +397,9 @@ static void print_plan(const sw_plan *plan, sw_format format) {
     fputs("}\n", stdout);
 }
 
-static void print_apply(const sw_plan *plan, bool applied, uint64_t revision,
-                        const char *error, sw_format format) {
+static void print_apply_detail(const sw_plan *plan, bool applied, uint64_t revision,
+                               const char *error, const char *reason_id,
+                               sw_format format) {
     if (format == SW_TEXT) {
         if (applied) printf("Applied: %s\nRevision: %" PRIu64 "\n", sw_action_name(plan->action), revision);
         else if (error) fprintf(stderr, "Not applied: %s\n", error);
@@ -417,8 +418,17 @@ static void print_apply(const sw_plan *plan, bool applied, uint64_t revision,
         synapse_json_string(stdout, sw_dedicated_operation_name(plan->dedicated_operation));
         fputs(",\"windowRef\":", stdout); synapse_json_string(stdout, plan->window_ref);
     }
+    if (reason_id && *reason_id) {
+        fputs(",\"reasonId\":", stdout);
+        synapse_json_string(stdout, reason_id);
+    }
     if (error && *error) { fputs(",\"error\":", stdout); synapse_json_string(stdout, error); }
     fputs("}\n", stdout);
+}
+
+static void print_apply(const sw_plan *plan, bool applied, uint64_t revision,
+                        const char *error, sw_format format) {
+    print_apply_detail(plan, applied, revision, error, NULL, format);
 }
 
 static int parse_uint64(const char *text, uint64_t *value) {
@@ -586,27 +596,49 @@ static int apply_dedicated(const options *arguments) {
         desired.children[desired.child_count++] = child;
         desired.next_ordinal++;
         desired.revision++;
-        if (sw_topology_save(&desired) != 0
-            || sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
+        const char *record_error = NULL;
+        const char *record_reason_id = NULL;
+        if (sw_topology_save(&desired) != 0) {
+            record_error = "could not write dedicated child state";
+            record_reason_id = "synapse.workspaces.error.state-write";
+        } else if (sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
+            record_error = "could not project dedicated child configuration";
+            record_reason_id = "synapse.workspaces.error.config-apply";
+        }
+        if (record_error) {
             (void)restore_topology(&old, old_existed);
             (void)sw_config_apply(&old, reload, reason, sizeof(reason));
-            print_apply(&plan, false, old.revision,
-                        "could not record dedicated child", arguments->format);
+            print_apply_detail(&plan, false, old.revision, record_error,
+                               record_reason_id, arguments->format);
             sw_lock_release(lock_fd);
             return 1;
         }
         char target[SW_NAME_MAX + 6];
         snprintf(target, sizeof(target), "name:%s", plan.workspace);
-        if (sw_backend_move_window(window.address, target) != 0
-            || sw_backend_dispatch_workspace(target) != 0
-            || sw_backend_focus_window(window.address) != 0
-            || sw_backend_set_fullscreen(window.address, true) != 0
-            || !backend_window_matches(plan.window_ref, plan.workspace, 2)) {
+        const char *transition_error = NULL;
+        const char *transition_reason_id = NULL;
+        if (sw_backend_move_window(window.address, target) != 0) {
+            transition_error = "could not move window to dedicated child";
+            transition_reason_id = "synapse.workspaces.error.move-window";
+        } else if (sw_backend_dispatch_workspace(target) != 0) {
+            transition_error = "could not activate dedicated child";
+            transition_reason_id = "synapse.workspaces.error.activate-workspace";
+        } else if (sw_backend_focus_window(window.address) != 0) {
+            transition_error = "could not focus dedicated window";
+            transition_reason_id = "synapse.workspaces.error.focus-window";
+        } else if (sw_backend_set_fullscreen(window.address, true) != 0) {
+            transition_error = "could not set dedicated fullscreen";
+            transition_reason_id = "synapse.workspaces.error.set-fullscreen";
+        } else if (!backend_window_matches(plan.window_ref, plan.workspace, 2)) {
+            transition_error = "dedicated fullscreen verification failed";
+            transition_reason_id = "synapse.workspaces.error.verify-fullscreen";
+        }
+        if (transition_error) {
             backend_return_to_base(&window, plan.base);
             (void)restore_topology(&old, old_existed);
             (void)sw_config_apply(&old, reload, reason, sizeof(reason));
-            print_apply(&plan, false, old.revision,
-                        "dedicated fullscreen failed; recovery attempted", arguments->format);
+            print_apply_detail(&plan, false, old.revision, transition_error,
+                               transition_reason_id, arguments->format);
             sw_lock_release(lock_fd);
             return 1;
         }
@@ -621,25 +653,47 @@ static int apply_dedicated(const options *arguments) {
     }
     char base_target[8];
     snprintf(base_target, sizeof(base_target), "%d", plan.base);
-    if (sw_backend_set_fullscreen(window.address, false) != 0
-        || sw_backend_move_window(window.address, base_target) != 0
-        || sw_backend_dispatch_workspace(base_target) != 0
-        || sw_backend_focus_window(window.address) != 0
-        || !backend_window_matches(plan.window_ref, base_target, 0)) {
+    const char *restore_error = NULL;
+    const char *restore_reason_id = NULL;
+    if (sw_backend_set_fullscreen(window.address, false) != 0) {
+        restore_error = "could not unset dedicated fullscreen";
+        restore_reason_id = "synapse.workspaces.error.unset-fullscreen";
+    } else if (sw_backend_move_window(window.address, base_target) != 0) {
+        restore_error = "could not restore window to base";
+        restore_reason_id = "synapse.workspaces.error.move-window";
+    } else if (sw_backend_dispatch_workspace(base_target) != 0) {
+        restore_error = "could not activate base workspace";
+        restore_reason_id = "synapse.workspaces.error.activate-workspace";
+    } else if (sw_backend_focus_window(window.address) != 0) {
+        restore_error = "could not focus restored window";
+        restore_reason_id = "synapse.workspaces.error.focus-window";
+    } else if (!backend_window_matches(plan.window_ref, base_target, 0)) {
+        restore_error = "dedicated restoration verification failed";
+        restore_reason_id = "synapse.workspaces.error.verify-restoration";
+    }
+    if (restore_error) {
         backend_return_to_child(&window, plan.workspace);
-        print_apply(&plan, false, old.revision,
-                    "window restoration failed; dedicated child retained", arguments->format);
+        print_apply_detail(&plan, false, old.revision, restore_error,
+                           restore_reason_id, arguments->format);
         sw_lock_release(lock_fd);
         return 1;
     }
     desired.revision++;
-    if (sw_topology_save(&desired) != 0
-        || sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
+    const char *remove_error = NULL;
+    const char *remove_reason_id = NULL;
+    if (sw_topology_save(&desired) != 0) {
+        remove_error = "could not write dedicated child removal";
+        remove_reason_id = "synapse.workspaces.error.state-write";
+    } else if (sw_config_apply(&desired, reload, reason, sizeof(reason)) != 0) {
+        remove_error = "could not project dedicated child removal";
+        remove_reason_id = "synapse.workspaces.error.config-apply";
+    }
+    if (remove_error) {
         (void)restore_topology(&old, old_existed);
         (void)sw_config_apply(&old, reload, reason, sizeof(reason));
         backend_return_to_child(&window, plan.workspace);
-        print_apply(&plan, false, old.revision,
-                    "could not remove dedicated child; window restored", arguments->format);
+        print_apply_detail(&plan, false, old.revision, remove_error,
+                           remove_reason_id, arguments->format);
         sw_lock_release(lock_fd);
         return 1;
     }

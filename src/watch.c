@@ -89,10 +89,15 @@ static int acquire_watch_lock(void) {
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     struct stat info;
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid()) {
-        int saved = errno ? errno : EPERM;
+    if (fstat(fd, &info) != 0) {
+        int saved = errno;
         close(fd);
         errno = saved;
+        return -1;
+    }
+    if (!S_ISREG(info.st_mode) || info.st_uid != geteuid()) {
+        close(fd);
+        errno = EPERM;
         return -1;
     }
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
@@ -122,10 +127,15 @@ int sw_watch_status(bool *running) {
     int fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat info;
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid()) {
-        int saved = errno ? errno : EPERM;
+    if (fstat(fd, &info) != 0) {
+        int saved = errno;
         close(fd);
         errno = saved;
+        return -1;
+    }
+    if (!S_ISREG(info.st_mode) || info.st_uid != geteuid()) {
+        close(fd);
+        errno = EPERM;
         return -1;
     }
     if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
@@ -152,10 +162,15 @@ static int event_stream_open(void) {
         int fd = open(override, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) return -1;
         struct stat info;
-        if (fstat(fd, &info) != 0 || (!S_ISFIFO(info.st_mode) && !S_ISREG(info.st_mode))) {
-            int saved = errno ? errno : EINVAL;
+        if (fstat(fd, &info) != 0) {
+            int saved = errno;
             close(fd);
             errno = saved;
+            return -1;
+        }
+        if (!S_ISFIFO(info.st_mode) && !S_ISREG(info.st_mode)) {
+            close(fd);
+            errno = EINVAL;
             return -1;
         }
         return fd;

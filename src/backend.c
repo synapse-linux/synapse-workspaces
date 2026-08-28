@@ -425,22 +425,127 @@ static int hyprctl_simple(char *const arguments[]) {
     return result;
 }
 
-int sw_backend_dispatch_workspace(const char *workspace) {
-    const char *command = hyprctl_command();
-    if (!command || !workspace || !*workspace || strlen(workspace) > SW_NAME_MAX + 5) {
+typedef enum {
+    SW_HYPR_DISPATCH_UNKNOWN = 0,
+    SW_HYPR_DISPATCH_LEGACY,
+    SW_HYPR_DISPATCH_LUA
+} sw_hypr_dispatch_mode;
+
+static sw_hypr_dispatch_mode detected_dispatch_mode = SW_HYPR_DISPATCH_UNKNOWN;
+
+static bool valid_workspace_selector(const char *value) {
+    if (!value) return false;
+    if (value[0] >= '1' && value[0] <= '4' && value[1] == '\0') return true;
+    static const char prefix[] = "name:synapse-child-b";
+    size_t prefix_size = sizeof(prefix) - 1;
+    if (strncmp(value, prefix, prefix_size) != 0) return false;
+    const char *cursor = value + prefix_size;
+    if (cursor[0] < '1' || cursor[0] > '4' || cursor[1] != '-'
+        || cursor[2] != 'c' || cursor[3] < '1' || cursor[3] > '9') return false;
+    cursor += 4;
+    size_t digits = 1;
+    while (*cursor) {
+        if (*cursor < '0' || *cursor > '9' || ++digits > 7) return false;
+        cursor++;
+    }
+    return true;
+}
+
+static int hypr_dispatch_mode(const char *command, sw_hypr_dispatch_mode *mode_out) {
+    if (!command || !mode_out) {
         errno = EINVAL;
         return -1;
     }
+    const char *forced = getenv("SYNAPSE_WORKSPACES_HYPR_DISPATCH");
+    if (forced && *forced) {
+        if (strcmp(forced, "legacy") == 0) *mode_out = SW_HYPR_DISPATCH_LEGACY;
+        else if (strcmp(forced, "lua") == 0) *mode_out = SW_HYPR_DISPATCH_LUA;
+        else {
+            errno = EINVAL;
+            return -1;
+        }
+        return 0;
+    }
+    if (detected_dispatch_mode != SW_HYPR_DISPATCH_UNKNOWN) {
+        *mode_out = detected_dispatch_mode;
+        return 0;
+    }
+    char *probe[] = {(char *)command, "dispatch", "hl.dsp.no_op()", NULL};
+    char *output = NULL;
+    size_t size = 0;
+    int result = sw_run_capture(probe, &output, &size, 2000);
+    bool accepted = result == 0 && output
+        && ((size == 2 && memcmp(output, "ok", 2) == 0)
+            || (size == 3 && memcmp(output, "ok\n", 3) == 0));
+    free(output);
+    detected_dispatch_mode = accepted
+        ? SW_HYPR_DISPATCH_LUA : SW_HYPR_DISPATCH_LEGACY;
+    *mode_out = detected_dispatch_mode;
+    errno = 0;
+    return 0;
+}
+
+static int hypr_dispatch_exact(char *const arguments[]) {
+    char *output = NULL;
+    size_t size = 0;
+    int result = sw_run_capture(arguments, &output, &size, 2000);
+    bool accepted = result == 0 && output
+        && ((size == 2 && memcmp(output, "ok", 2) == 0)
+            || (size == 3 && memcmp(output, "ok\n", 3) == 0));
+    free(output);
+    if (!accepted) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
+static int hypr_dispatch_lua(const char *command, char *expression) {
+    char *arguments[] = {(char *)command, "dispatch", expression, NULL};
+    return hypr_dispatch_exact(arguments);
+}
+
+int sw_backend_dispatch_workspace(const char *workspace) {
+    const char *command = hyprctl_command();
+    if (!command || !valid_workspace_selector(workspace)) {
+        errno = EINVAL;
+        return -1;
+    }
+    sw_hypr_dispatch_mode mode = SW_HYPR_DISPATCH_UNKNOWN;
+    if (hypr_dispatch_mode(command, &mode) != 0) return -1;
+    if (mode == SW_HYPR_DISPATCH_LUA) {
+        char expression[SW_NAME_MAX + 48];
+        int written = snprintf(expression, sizeof(expression),
+                               "hl.dsp.focus({ workspace = \"%s\" })", workspace);
+        if (written < 0 || (size_t)written >= sizeof(expression)) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return hypr_dispatch_lua(command, expression);
+    }
     char *arguments[] = {(char *)command, "dispatch", "workspace", (char *)workspace, NULL};
-    return hyprctl_simple(arguments);
+    return hypr_dispatch_exact(arguments);
 }
 
 int sw_backend_move_window(const char *address, const char *workspace) {
     const char *command = hyprctl_command();
-    if (!command || !valid_window_address(address) || !workspace || !*workspace
-        || strlen(workspace) > SW_NAME_MAX + 5) {
+    if (!command || !valid_window_address(address)
+        || !valid_workspace_selector(workspace)) {
         errno = EINVAL;
         return -1;
+    }
+    sw_hypr_dispatch_mode mode = SW_HYPR_DISPATCH_UNKNOWN;
+    if (hypr_dispatch_mode(command, &mode) != 0) return -1;
+    if (mode == SW_HYPR_DISPATCH_LUA) {
+        char expression[SW_NAME_MAX + SW_ADDRESS_MAX + 112];
+        int written = snprintf(expression, sizeof(expression),
+                               "hl.dsp.window.move({ workspace = \"%s\", follow = false, "
+                               "window = \"address:%s\" })", workspace, address);
+        if (written < 0 || (size_t)written >= sizeof(expression)) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return hypr_dispatch_lua(command, expression);
     }
     char selector[SW_ADDRESS_MAX + 9];
     char target[SW_NAME_MAX + SW_ADDRESS_MAX + 16];
@@ -452,7 +557,7 @@ int sw_backend_move_window(const char *address, const char *workspace) {
         return -1;
     }
     char *arguments[] = {(char *)command, "dispatch", "movetoworkspacesilent", target, NULL};
-    return hyprctl_simple(arguments);
+    return hypr_dispatch_exact(arguments);
 }
 
 int sw_backend_focus_window(const char *address) {
@@ -461,6 +566,18 @@ int sw_backend_focus_window(const char *address) {
         errno = EINVAL;
         return -1;
     }
+    sw_hypr_dispatch_mode mode = SW_HYPR_DISPATCH_UNKNOWN;
+    if (hypr_dispatch_mode(command, &mode) != 0) return -1;
+    if (mode == SW_HYPR_DISPATCH_LUA) {
+        char expression[SW_ADDRESS_MAX + 56];
+        int written = snprintf(expression, sizeof(expression),
+                               "hl.dsp.focus({ window = \"address:%s\" })", address);
+        if (written < 0 || (size_t)written >= sizeof(expression)) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return hypr_dispatch_lua(command, expression);
+    }
     char selector[SW_ADDRESS_MAX + 9];
     int written = snprintf(selector, sizeof(selector), "address:%s", address);
     if (written < 0 || (size_t)written >= sizeof(selector)) {
@@ -468,7 +585,7 @@ int sw_backend_focus_window(const char *address) {
         return -1;
     }
     char *arguments[] = {(char *)command, "dispatch", "focuswindow", selector, NULL};
-    return hyprctl_simple(arguments);
+    return hypr_dispatch_exact(arguments);
 }
 
 int sw_backend_set_fullscreen(const char *address, bool enabled) {
@@ -480,9 +597,24 @@ int sw_backend_set_fullscreen(const char *address, bool enabled) {
         errno = ESTALE;
         return -1;
     }
-    const char *mode = enabled ? "0 set" : "0 unset";
-    char *arguments[] = {(char *)command, "dispatch", "fullscreen", (char *)mode, NULL};
-    return hyprctl_simple(arguments);
+    sw_hypr_dispatch_mode mode = SW_HYPR_DISPATCH_UNKNOWN;
+    if (hypr_dispatch_mode(command, &mode) != 0) return -1;
+    if (mode == SW_HYPR_DISPATCH_LUA) {
+        char expression[SW_ADDRESS_MAX + 112];
+        int written = snprintf(expression, sizeof(expression),
+                               "hl.dsp.window.fullscreen({ mode = \"fullscreen\", "
+                               "action = \"%s\", window = \"address:%s\" })",
+                               enabled ? "set" : "unset", address);
+        if (written < 0 || (size_t)written >= sizeof(expression)) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return hypr_dispatch_lua(command, expression);
+    }
+    const char *legacy_mode = enabled ? "0 set" : "0 unset";
+    char *arguments[] = {(char *)command, "dispatch", "fullscreen",
+                         (char *)legacy_mode, NULL};
+    return hypr_dispatch_exact(arguments);
 }
 
 int sw_backend_reload(void) {
