@@ -1,4 +1,7 @@
+<!-- SPDX-License-Identifier: MIT -->
 # synapse-workspaces
+
+First-party source is MIT. See [license authority](docs/LICENSE-AUTHORITY.md).
 
 `synapse-workspaces` is the C17 topology authority for Synapse desktops. It
 keeps exactly four horizontal base desktops and records bounded, ordered
@@ -81,7 +84,15 @@ configuration is verified before publication and restored if reload fails.
 - 4 KiB maximum compositor event line;
 - one watcher per graphical runtime, with bounded reconnect delay.
 
-## Alpha 6 boundary
+## Alpha 7 boundary
+
+Hyprland's native-Lua configuration interprets `hyprctl dispatch` arguments as Lua dispatcher expressions; legacy dispatcher words are not valid in that mode. The backend performs one fixed `hl.dsp.no_op()` capability probe per short-lived CLI process. Native-Lua sessions then receive only bounded expressions using `hl.dsp.focus`, `hl.dsp.window.move` and `hl.dsp.window.fullscreen`; legacy sessions retain fixed direct argv. Every mutating dispatch must return exact `ok`.
+
+`SYNAPSE_WORKSPACES_HYPR_DISPATCH=lua|legacy` is a deterministic test/diagnostic override. It selects one of the same two compile-time command families and never accepts command text.
+
+Dedicated apply failures include a locale-neutral bounded `reasonId`, allowing GUI clients to show the exact failed transition class without parsing English error prose or exposing window metadata.
+
+## Alpha 6 topology boundary
 
 Dedicated fullscreen remains revision- and active-window-checked. Each enter
 creates one ephemeral vertical child from a base, moves the exact active normal
