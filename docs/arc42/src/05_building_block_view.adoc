@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+[[section-building-block-view]]
+== Building Block View
+
+`synapse-workspaces` ships as a single hardened C17 executable
+(`/usr/bin/synapse-workspaces`) accompanied by a public C contract header
+(`include/synapse/workspaces.h`) and a static fallback Hyprland config fragment
+(`data/45-synapse-workspaces.conf`). Internally, five focused C translation
+units collaborate through `src/workspaces_internal.h`.
+
+.C4 Level 2/3 — Container & Component View of `synapse-workspaces` (source: `docs/c4/workspace.dsl`)
+image::../../c4/images/02-containers-components.svg[C4 Container and Component diagram showing src/main.c, src/state.c, src/backend.c, src/reconcile.c, src/watch.c, and linked libraries,width=760]
+
+=== Level 1 — System Decomposition
+
+[cols="2,4,3",options="header"]
+|===
+|Building Block |Responsibility |Interfaces / Contracts
+
+|`include/synapse/workspaces.h`
+|Public compile-time constants: package version (`0.1.0-alpha.7`), topology ceilings (`4` bases, `32` total children, `8` per base), and all schema identifiers (`status/v1`, `plan/v1`, `apply/v1`, `action/v1`, `reconcile/v1`, `state/v1`–`v3`).
+|Installed C header (`/usr/include/synapse/workspaces.h`)
+
+|`src/main.c` — CLI & Plan/Apply Coordinator
+|Parses CLI commands and strict option sets; builds non-mutating plans (`sw_plan_build_*`); executes revision- and confirmation-checked `apply_plan` and `apply_dedicated` with rollback; handles `activate`, `navigate`, `overview`, and `status` formatting (text & JSON).
+|CLI argv/exit codes (`0`–`4`); `status/v1`, `plan/v1`, `apply/v1`, `action/v1`; calls `state.c`, `backend.c`, `reconcile.c`, `watch.c`
+
+|`src/state.c` — Topology State & Config Store
+|Resolves XDG/override paths; enforces parent/target regular-file symlink checks; manages `flock` (`topology.json.lock`); parses and validates `state/v1`–`v3` with canonical v1/v2/v3 serialization; renders `45-synapse-workspaces.conf`, stages and verifies via `Hyprland --verify-config`, writes atomically (`0600`), and rolls back on reload failure.
+|`sw_lock_*`, `sw_topology_{load,save,render}`, `sw_config_{render,matches,apply}`, `sw_make_child`, `sw_find_child*`
+
+|`src/backend.c` — Compositor & Shell Adapter
+|Implements `sw_run_capture` (`fork`/`exec`, `O_NONBLOCK` `poll`, 2 s timeout, 256 KiB cap); parses `hyprctl -j` snapshots, active window, and full clients list; computes FNV-1a `w-<16-hex>` window refs; auto-probes `hl.dsp.no_op()` to select native-Lua or legacy dispatch requiring exact `ok`; executes fixed `qs -c synapse ipc call` commands.
+|`sw_backend_snapshot_load`, `sw_backend_active_window`, `sw_backend_window_by_ref`, `sw_backend_{dispatch_workspace,move_window,focus_window,set_fullscreen,reload,verify,overview,overview_dismiss,transition}`
+
+|`src/reconcile.c` — Dedicated Session Reconciler
+|Executes idempotent, lock-protected close cleanup over all dedicated fullscreen sessions; re-reads snapshots and `clients` before and after parent base activation; fails closed per session on `owned-window-moved` or `foreign-occupancy`; removes all verified-safe sessions in one atomic revision.
+|`sw_dedicated_reconcile`; emits `synapse.workspaces.reconcile/v1`
+
+|`src/watch.c` — Event Stream Watcher
+|Enforces single-instance execution via non-blocking `flock` on `watch.lock`; reports `watcherRunning` status; connects directly to Hyprland's `.socket2.sock` (or test FIFO/file override); reads 4 KiB-bounded lines without logging payloads; filters 4 event prefixes, settles 50 ms, triggers `sw_dedicated_reconcile`, and reconnects after 500 ms.
+|`sw_watch_run`, `sw_watch_status`
+
+|`data/45-synapse-workspaces.conf`
+|Static safe fallback fragment shipped under `/usr/share/synapse-workspaces/` containing `exec-once` watcher launch, `workspace_swipe_create_new = false`, and persistent base rules `1`–`4`.
+|Hyprland configuration include
+
+|`libsynapse-core` & `libjson-c`
+|External runtime libraries providing XDG path resolution, `synapse_mkdir_p`, `synapse_read_file`, `synapse_atomic_write`, `synapse_json_string`, and strict `json-c` parsing/serialization.
+|Dynamic C ABI (`-lsynapse-core -ljson-c`)
+|===
+
+=== Level 2 — Notable Internal Data Boundaries (`src/workspaces_internal.h`)
+
+* `sw_topology` holds `revision` (`uint64_t`), `next_ordinal` (`1..1000000`),
+  `child_count`, and a fixed array of `SYNAPSE_WORKSPACES_MAX_CHILDREN` (`32`)
+  `sw_child` records (`id`, `workspace`, `base`, `ordinal`, `lifetime`,
+  `purpose`, and `window_ref` when `purpose == SW_CHILD_DEDICATED_FULLSCREEN`).
+* `sw_window_observation` retains the transient compositor `address` (`0x<hex>`)
+  strictly in process memory during a single command invocation to issue
+  exact-window dispatches; only the derived opaque `ref` (`w-<16-hex>`) crosses
+  into `sw_plan`, `sw_child`, `topology.json`, or `plan`/`apply` JSON.

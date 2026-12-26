@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+[[section-architecture-constraints]]
+== Architecture Constraints
+
+=== Technical Constraints
+
+[cols="2,5",options="header"]
+|===
+|Constraint |Background
+
+|C17 core with strict build hardening
+|`Makefile` compiles with `-std=c17 -O2 -g -Wall -Wextra -Wpedantic -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE -march=x86-64 -mtune=generic` and links with `-Wl,-z,relro,-z,now -pie`. Pre-release validation adds Clang, ASan/UBSan, and GCC analyzer gates (`AGENTS.md`).
+
+|Direct `exec` only — zero shell invocation
+|All subprocesses (`hyprctl`, `Hyprland`, `qs`) are invoked via `fork` + `execv`/`execvp` (`sw_run_capture` in `src/backend.c`) with direct argv arrays, 2 s monotonic timeout, and 256 KiB output cap. Labels, workspace names, and commands are never passed to a shell.
+
+|Minimal external runtime dependencies
+|Links only `libsynapse-core`, `libjson-c`, and standard POSIX/C17 libc. No third-party source code is vendored (`docs/LICENSE-AUTHORITY.md`).
+
+|Bounded local storage & symlink safety
+|State (`topology.json`, ≤ 64 KiB) and generated config (`45-synapse-workspaces.conf`) require regular files (no symlink traversal in parents or target), `O_NOFOLLOW`, mode `0600`, atomic writes, and `flock` serialization.
+
+|Headless availability
+|`status` and `plan ensure-bases` must operate without Wayland or an active Hyprland session, reporting `backendAvailable:false` explicitly rather than failing silently or fabricating live compositor state.
+
+|Hard topology and I/O limits
+|4 bases (`SYNAPSE_WORKSPACES_BASE_COUNT`), 8 children per base (`SYNAPSE_WORKSPACES_MAX_CHILDREN_PER_BASE`), 32 children total (`SYNAPSE_WORKSPACES_MAX_CHILDREN`), 4 KiB event line cap (`SW_EVENT_MAX`), 64 observed workspaces (`SW_OBS_MAX`), ordinal range `1..1000000`.
+|===
+
+=== Organizational & Policy Constraints
+
+[cols="2,5",options="header"]
+|===
+|Constraint |Background
+
+|First-party MIT licensing & SPDX markers
+|First-party source, tests, build definitions, and docs use the MIT License (`LICENSE`) with `SPDX-License-Identifier: MIT` headers (`tests/test_distribution.py`, `docs/LICENSE-AUTHORITY.md`). Third-party dependencies retain their own licenses.
+
+|Deterministic `en_US` CLI; locale-neutral machine contracts
+|CLI human output is deterministic `en_US`. JSON contracts (`synapse.workspaces.*/v1`), schema IDs, `reason` tokens, and `reasonId` codes are locale-neutral. GUI localization belongs exclusively to GUI presentation hosts.
+
+|Graphical plugin boundary
+|`synapse-workspaces` is an autonomous backend authority. Presentation hosts (e.g., Quickshell) consume typed JSON projections and never parse English CLI text or mutate topology directly.
+
+|Git Flow branching & publication separation
+|Source features branch from and return to `develop`; `main` holds accepted releases only. Source candidate `f7a2a49` is distinct from signed binary publication or image admission (`docs/LICENSE-AUTHORITY.md`).
+
+|Gesture ownership partition
+|3-finger horizontal navigation belongs to bases (`1`–`4`); 3-finger vertical navigation belongs to `synapse-workspaces` (`navigate up|down`); 4-finger vertical gestures remain owned by `synapse-surface` (`AGENTS.md`).
+|===
+
+=== Conventions
+
+* **Versioned JSON contracts:** Every machine response carries an explicit
+  `"schema"` field (`synapse.workspaces.{status,plan,apply,action,reconcile}/v1`);
+  consumers must reject unknown schema majors (`docs/json-contracts.md`).
+* **Public documentation independence:** Documentation describes
+  `synapse-workspaces` strictly on its own terms without proprietary product
+  comparisons or local developer filesystem paths.
+* **Exit code semantics:** `0` = success (or idempotent no-op), `1` = runtime /
+  I/O / failed apply rollback / `overview dismiss` when not open, `2` = CLI
+  usage or confirmation/readiness error, `3` = missing capability / unready
+  plan / backend unavailable, `4` = revision or active-window drift, or
+  fail-closed reconcile retention (`owned-window-moved` / `foreign-occupancy`).

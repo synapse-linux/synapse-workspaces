@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+[[section-context-and-scope]]
+== Context and Scope
+
+=== Business Context
+
+`synapse-workspaces` sits between user-facing triggers (CLI, gesture/keybinding
+brokers, Quickshell bar/overview) and the Hyprland compositor plus local XDG
+persistence. It serves as the single source of truth for which bases and
+vertical children exist, which windows own dedicated fullscreen sessions, and
+how persistent workspace rules are projected into Hyprland.
+
+.C4 Level 1 — System Context for `synapse-workspaces` (source: `docs/c4/workspace.dsl`)
+image::../../c4/images/01-system-context.svg[C4 System Context diagram showing Synapse Desktop User, Gesture Brokers, Quickshell, Hyprland, and XDG Local Storage interacting with synapse-workspaces,width=760]
+
+=== Scope Exclusions
+
+* **Not a shell or graphical host:** Bar rendering, overview visuals, and
+  transition animations belong to Quickshell (`qs -c synapse`).
+* **Not a window manager or 4-finger gesture broker:** Window layout remains
+  owned by Hyprland; 4-finger vertical drawer gestures remain owned by
+  `synapse-surface`.
+* **Not an image admission or signed release:** Commit `f7a2a49` defines the
+  qualified C17 MIT source candidate; package signing and ISO inclusion are
+  separate transitions (`docs/LICENSE-AUTHORITY.md`).
+
+=== Technical Context
+
+[cols="2,2,2,3",options="header"]
+|===
+|External Partner |Input to `synapse-workspaces` |Output from `synapse-workspaces` |Protocol / Channel
+
+|Synapse Desktop User / CLI
+|Subcommand argv (`status`, `plan`, `apply`, `activate`, `navigate`, `overview`, `reconcile`, `watch`, `--version`)
+|Deterministic `en_US` text or `synapse.workspaces.*/v1` JSON on `stdout`; diagnostics on `stderr`; exit codes `0`–`4`
+|POSIX process invocation (`stdin`/`stdout`/`stderr`)
+
+|Gesture & Keybinding Brokers & `synapse-surface`
+|Bounded semantic commands (`navigate up\|down`, `activate`, `plan`/`apply dedicated-fullscreen`, `overview show\|hide\|dismiss`)
+|`synapse.workspaces.{plan,apply,action}/v1` JSON and exit codes (`dismiss` returns `0` if closed, `1` if not open, `3` if unavailable)
+|Direct argv subprocess execution (no shell)
+
+|Quickshell Presentation Host (`qs`)
+|`ok`, `closed`, or `not-open` stdout responses; also invokes `status --format json` and `plan`/`apply`
+|Fixed IPC calls: `workspaceOverview`, `workspaceOverviewClose`, `workspaceOverviewCloseIfOpen`, `workspaceTransition <dir> <kind> <base> <id\|->`
+|Direct argv `qs -c synapse ipc call synapse <method>` (2 s timeout, 256 KiB cap)
+
+|Hyprland Compositor (`hyprctl`, `Hyprland`)
+|JSON from `-j workspaces`, `-j monitors`, `-j activewindow`, `-j clients`; `ok` stdout from dispatch; `.socket2.sock` event lines (≤ 4 KiB)
+|Config validation (`Hyprland --verify-config -c <staged>`), `hyprctl reload`, `hl.dsp.no_op()` probe, bounded native-Lua or legacy dispatches
+|Direct argv pipes (2 s timeout) and `AF_UNIX` stream socket `$XDG_RUNTIME_DIR/hypr/<sig>/.socket2.sock`
+
+|XDG Local Storage
+|Persisted `topology.json` (state v1/v2/v3, ≤ 64 KiB) and current `45-synapse-workspaces.conf`
+|Atomic mode `0600` writes for `topology.json` and `45-synapse-workspaces.conf`; `flock` on `topology.json.lock` and `watch.lock`
+|POSIX file I/O (`O_NOFOLLOW`, `fsync`, atomic rename)
+|===

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+= ADR 0003: Single-Instance Event Watcher and Fail-Closed Close Reconciliation
+
+* **Status:** Accepted
+* **Date:** 2026-08-26 (refined through 2026-09-26 in `f7a2a49`)
+* **Origin:** `v0.1.0-alpha.5` (`60da868`) and `v0.1.0-alpha.6` (`e1de385`)
+
+== Context
+
+If an application running inside a dedicated fullscreen child closes directly
+(e.g., via application quit or crash) instead of exiting via `Super+F`, the
+ephemeral dedicated child would linger empty and leave the user stranded. At
+the same time, automatic background cleanup must never delete a child that
+contains a foreign window, remove a child whose owned window moved elsewhere,
+spawn unbounded duplicate daemons, or log raw Hyprland event payloads.
+
+== Decision
+
+1. Disclose `"arm owned close cleanup"` in the visible `plan dedicated-fullscreen`
+   enter effects so applying the plan authorizes bounded terminal-path cleanup
+   without a second prompt.
+2. Implement `synapse-workspaces reconcile` (`src/reconcile.c`) as an
+   idempotent, lock-protected cleanup routine that inspects every dedicated
+   child independently via `hyprctl -j workspaces`, `monitors`, and `clients`.
+   For each candidate whose exact `windowRef` is absent and whose workspace has
+   zero windows, activate its recorded parent base if that child is current,
+   re-read compositor state and clients a second time under the lock, and
+   remove all verified-safe closed sessions in one atomic revision.
+3. Fail closed per session: if the owned window moved (`owned-window-moved`) or
+   another window occupies the child (`foreign-occupancy`), retain that child
+   for review (returning exit code `4` when no safe cleanups occurred) without
+   blocking unrelated verified-safe sessions in the same pass.
+4. Implement `synapse-workspaces watch` (`src/watch.c`) as a foreground,
+   single-instance C process guarded by non-blocking exclusive `flock` on
+   `$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock` (mode `0600`). Connect
+   directly over `AF_UNIX` to `$XDG_RUNTIME_DIR/hypr/<sig>/.socket2.sock`,
+   bound each line to 4 KiB (`SW_EVENT_MAX=4096`), never log or persist raw
+   payloads, filter only `closewindow>>`, `destroyworkspace>>`, `movewindow>>`,
+   and `workspace>>`, settle 50 ms, and invoke `sw_dedicated_reconcile`.
+   Reconnect on disconnect with a bounded 500 ms delay; support `watch --once`
+   for deterministic tests.
+
+== Consequences
+
+* **Positive:** Closed dedicated fullscreen applications return cleanly to
+  their source base with zero manual cleanup and zero payload leakage;
+  multi-session failures stay isolated per session; duplicate `exec-once`
+  launches exit cleanly (`0`) when `watch.lock` is already held.
+* **Trade-offs:** Relies on Hyprland's `.socket2.sock` line format and adds a
+  50 ms settle window per relevant event before running `hyprctl` queries.

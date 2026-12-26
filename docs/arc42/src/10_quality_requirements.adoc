@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+[[section-quality-scenarios]]
+== Quality Requirements
+
+=== Quality Tree
+
+Organized along ISO/IEC 25010 quality characteristics derived from the four
+primary quality goals in <<section-introduction-and-goals>>:
+
+[source,text]
+----
+Quality (ISO/IEC 25010)
+├── Reliability
+│   ├── Fault Tolerance — transactional rollback on failed config/dispatch/verification
+│   ├── Recoverability — single-instance watch + double-verified idempotent reconcile
+│   └── Concurrency Integrity — flock serialization + revision/windowRef drift rejection
+├── Security
+│   ├── Confidentiality — opaque w-<16-hex> refs; zero titles/classes/PIDs/payloads logged
+│   ├── Integrity — mode 0600, O_NOFOLLOW symlink checks, Hyprland --verify-config staging
+│   └── Input Containment — direct fork/exec argv, zero shell, strict selector validation
+├── Compatibility
+│   ├── Interoperability — auto-probed native-Lua & legacy Hyprland dispatch + qs IPC
+│   └── Co-existence — headless status without Wayland; best-effort Quickshell feedback
+├── Performance Efficiency
+│   ├── Time Behavior — <= 2 s subprocess timeout, 50 ms watch settle, 500 ms reconnect
+│   └── Resource Utilization — 64 KiB state cap, 256 KiB capture cap, 4 KiB event line cap
+└── Maintainability
+    ├── Modularity — 5 focused C17 units + versioned JSON/state schemas
+    └── Testability — isolated fake-backend harness + SPDX/license verification
+----
+
+=== Quality Scenarios
+
+[cols="2,3,3,2",options="header"]
+|===
+|Category |Stimulus & Environment |Expected Response |Measure
+
+|Reliability (Concurrency)
+|Two callers concurrently `plan` and `apply` mutations against the same topology revision.
+|The second caller acquires `topology.json.lock` after the first commits, detects revision drift, and aborts without writing state or config.
+|Exit code `4`; `0` lost updates or torn `topology.json` writes.
+
+|Reliability (Rollback)
+|A dedicated fullscreen `enter` fails mid-transition (e.g., `set-fullscreen` fails or native-Lua move returns non-`ok`).
+|`apply_dedicated` unsets fullscreen, moves the window back to its source base, restores prior `topology.json` and `45-synapse-workspaces.conf`, and returns `applied:false`.
+|Exit code `1`; exact bounded `reasonId` emitted; `revision` unchanged; `childCount` restored to prior value.
+
+|Reliability (Fail-Closed Recovery)
+|Four dedicated sessions exist; two windows close, one moves to base 4, one remains active; `reconcile` runs.
+|Both closed empty children are removed in one atomic revision; the moved and active sessions remain untouched without blocking cleanup.
+|`cleanedCount == 2`, `sessionCount == 4`, `revision` incremented by `1`; state schema downgraded canonically only when count drops to `<= 1`.
+
+|Security (Privacy & Containment)
+|A window with arbitrary title/class enters dedicated fullscreen and later closes over `.socket2.sock`.
+|All CLI plans, apply outputs, `status`, `reconcile`, `watch`, and `topology.json` contain only generated child IDs and opaque `w-<16-hex>` refs (omitted in `status`/`reconcile`).
+|`0` occurrences of `0x` raw addresses, `title`, `class`, `appId`, or `pid` keys in JSON outputs or logs (verified in `tests/run.sh`).
+
+|Security (Filesystem Integrity)
+|`topology.json` or a parent directory is replaced with a symlink or malformed/noncanonical JSON.
+|`ensure_regular_or_missing` and `sw_topology_load` reject the file fail-closed before reading or mutating state.
+|Non-zero exit; `0` symlinks followed; all created state, config, and lock files have mode `0600`.
+
+|Compatibility (Dual Dispatch & Headless)
+|`synapse-workspaces` runs under native-Lua Hyprland, legacy Hyprland, or headless (no `hyprctl` / `qs`).
+|Native-Lua auto-probes `hl.dsp.no_op()` once per process and sends bounded `hl.dsp.*` calls requiring exact `ok`; headless `status` reports `backendAvailable:false`; missing `qs` keeps `navigate` successful with `visualFeedback:false`.
+|`100%` pass across legacy, native-Lua, exact-`ok` rejection, and headless assertions in `tests/run.sh`.
+
+|Performance & Resource Bounds
+|A misbehaving subprocess hangs or floods stdout, or `.socket2.sock` emits an oversized event line.
+|`sw_run_capture` kills the child after `2000 ms` or `256 KiB`; `consume_events` discards any line exceeding `4096` bytes without allocating unbounded memory.
+|Hard ceilings enforced at runtime: `<= 2 s` per subprocess, `<= 256 KiB` capture, `<= 64 KiB` state file, `<= 4 KiB` event line, `<= 32` children.
+
+|Maintainability (Licensing & Hardening)
+|Source tree is built and verified for distribution compliance.
+|Compilation succeeds with `-Wall -Wextra -Wpedantic -Werror`, PIE, RELRO+NOW, and `FORTIFY_SOURCE=3`; distribution tests confirm MIT `LICENSE` and SPDX markers.
+|`0` compiler warnings; `100%` pass on `python3 -B tests/test_distribution.py` and `./tests/run.sh`.
+|===

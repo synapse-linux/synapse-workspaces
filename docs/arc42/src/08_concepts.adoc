@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+[[section-crosscutting-concepts]]
+== Crosscutting Concepts
+
+=== Domain Model & Topology Invariants
+
+`synapse-workspaces` models the desktop as a two-dimensional bounded tree:
+
+* **Four fixed horizontal bases (`base:1`..`base:4`):** Always persistent in
+  Hyprland (`workspace = 1..4, persistent:true`). Horizontal gesture creation
+  of extra workspaces is explicitly disabled
+  (`workspace_swipe_create_new = false`).
+* **Ordered vertical children (`b<base>-c<ordinal>`):** Each child belongs to
+  one base (`1`–`4`), carries a strictly increasing `ordinal` (`1..1000000`),
+  maps to Hyprland workspace `synapse-child-b<base>-c<ordinal>`, and declares:
+  ** `lifetime`: `ephemeral` (runtime-only, not written to Hyprland config) or
+     `persistent` (projected as `workspace = name:..., persistent:true`).
+  ** `purpose`: `general` or `dedicated-fullscreen` (always `ephemeral` and
+     bound to exactly one opaque `windowRef`).
+* **Canonical state schema (`topology.json`):** The loader (`src/state.c`)
+  accepts `synapse.workspaces.state/v1`, `v2`, and `v3`, enforcing strict
+  canonical invariants:
+  ** `v1`: 0 dedicated sessions (no `purpose`/`windowRef` fields).
+  ** `v2`: exactly 1 dedicated session (`purpose` + `windowRef` present).
+  ** `v3`: 2 or more dedicated sessions with strictly unique `windowRef` values.
+  ** Automatic canonical downgrade occurs when sessions close or exit.
+
+=== Concurrency, Persistence & Transactional Rollback
+
+* **Serialization:** Persistent `apply` (`src/main.c`) and `reconcile`
+  (`src/reconcile.c`) acquire an exclusive `flock` on
+  `topology.json.lock` (mode `0600`, `O_NOFOLLOW`) before loading or mutating
+  state. `watch` (`src/watch.c`) holds a separate non-blocking exclusive
+  `flock` on `$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock` to guarantee at
+  most one watcher per user runtime.
+* **Optimistic concurrency:** Every plan embeds `expectedRevision` inside its
+  confirmation token. If durable state advanced between `plan` and `apply`,
+  `apply` aborts with exit code `4`.
+* **Symlink-safe atomic writes:** Before opening or writing `topology.json` or
+  `45-synapse-workspaces.conf`, `ensure_regular_or_missing` walks every parent
+  path segment with `lstat` to reject non-directories/symlinks, then writes via
+  `synapse_atomic_write(..., 0600)`.
+* **Verified config projection & rollback:** `sw_config_apply` writes rendered
+  config to a temporary staging file created via `mkstemp`, verifies it with
+  `Hyprland --verify-config -c <staged>`, publishes atomically, reloads
+  Hyprland when `HYPRLAND_INSTANCE_SIGNATURE` is set, and restores the prior
+  file + reloads if reload fails. Dedicated enter/exit transactions likewise
+  restore both compositor window state and topology state/config on any step
+  failure.
+
+=== Security & Privacy Containment
+
+* **Zero shell execution:** `sw_run_capture` (`src/backend.c`) spawns child
+  processes exclusively via `fork` + `execv`/`execvp` with fixed compile-time
+  argv arrays, `FD_CLOEXEC`, `STDERR` redirected to `/dev/null`, 2 s monotonic
+  timeout (`SIGKILL` on expiry), and 256 KiB stdout cap (`EFBIG`).
+* **Input & selector validation:** Workspace selectors must match `1`–`4` or
+  `name:synapse-child-b[1-4]-c<digits>`; window addresses must match `0x<hex>`
+  (≤ 31 chars); window refs must match `w-<16-lowercase-hex>`.
+* **Opaque window identity & zero payload logging:** Window titles, classes,
+  application IDs, PIDs, and raw `0x` addresses never enter JSON outputs,
+  confirmation tokens, `topology.json`, or logs. The `.socket2.sock` reader
+  discards lines > 4 KiB and inspects only four fixed event prefixes without
+  printing or persisting event payloads.
+* **Binary hardening:** Compiled with `-D_FORTIFY_SOURCE=3`,
+  `-fstack-protector-strong`, `-fPIE`, `-Wl,-z,relro,-z,now -pie`, and strict
+  `-Wall -Wextra -Wpedantic -Werror`.
+
+=== Error Handling & Localization Boundary
+
+* **Deterministic `en_US` CLI vs locale-neutral machine contracts:** Human text
+  output is fixed `en_US`. JSON outputs use versioned schemas
+  (`synapse.workspaces.*/v1`), fixed machine reason tokens (`boundary`,
+  `no-session`, `session-active`, `window-closed`, `owned-window-moved`,
+  `foreign-occupancy`, `backend-unavailable`, `parent-activation-failed`,
+  `cleanup-rollback`), and nine bounded `reasonId` codes on dedicated `apply`
+  failures (`synapse.workspaces.error.{state-write,config-apply,move-window,activate-workspace,focus-window,set-fullscreen,verify-fullscreen,unset-fullscreen,verify-restoration}`).
+  GUI clients map `reasonId` to localized strings via typed translation IDs and
+  never parse English `error` prose.
+* **Uniform exit codes:** `0` success/no-op, `1` runtime/rollback/dismiss-not-open,
+  `2` usage/validation/confirmation error, `3` unavailable capability/unready
+  plan, `4` revision/window drift or fail-closed reconcile retention.
+
+=== Testability Strategy
+
+* **Source licensing & provenance check:** `tests/test_distribution.py` verifies
+  MIT `LICENSE` text, `SPDX-License-Identifier: MIT` markers in the first three
+  lines of `Makefile` and all `.c`, `.h`, `.py`, `.sh` files under `src/`,
+  `include/`, and `tests/`, plus presence of `docs/LICENSE-AUTHORITY.md`.
+* **Isolated behavioral test suite:** `tests/run.sh` substitutes fake
+  `hyprctl`, `Hyprland`, and `qs` binaries plus isolated XDG state/config/FIFO
+  event streams via environment overrides. It exercises headless `status`,
+  revision/confirm rejection, mode `0600` permissions, ephemeral/persistent
+  children, vertical navigation & best-effort transition feedback, overview
+  `show`/`hide`/`dismiss`, single and 4-way concurrent dedicated fullscreen
+  enter/exit/rollback, `reconcile` and `watch --once` close recovery,
+  `owned-window-moved` / `foreign-occupancy` fail-closed isolation, state
+  v1/v2/v3 canonicalization and corruption/symlink rejection, and complete
+  native-Lua auto-probe + exact-`ok` rejection coverage.
+* **Compiler & analyzer gates:** Release qualification runs strict GCC, Clang,
+  ASan/UBSan, GCC `-fanalyzer`, and x86-64-baseline checks (`AGENTS.md`).

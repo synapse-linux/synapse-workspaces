@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+[[section-design-decisions]]
+== Architecture Decisions
+
+Each significant architectural decision is recorded once under `docs/adr/` and
+indexed below. Decision rationale is not duplicated across arc42 chapters.
+
+[cols="1,5,2,2",options="header"]
+|===
+|ADR |Title |Status |Date / Supersedes
+
+|link:../../adr/0001-local-c17-topology-authority-and-plan-apply.adoc[0001]
+|Local C17 Topology Authority with Revision-Checked Plan/Apply
+|Accepted
+|2026-08-25 (refined 2026-09-26)
+
+|link:../../adr/0002-concurrent-dedicated-fullscreen-with-opaque-window-refs.adoc[0002]
+|Concurrent Dedicated Fullscreen with Opaque Window References
+|Accepted
+|2026-08-26 (refined 2026-09-26)
+
+|link:../../adr/0003-single-instance-event-watcher-and-fail-closed-reconcile.adoc[0003]
+|Single-Instance Event Watcher and Fail-Closed Close Reconciliation
+|Accepted
+|2026-08-26 (refined 2026-09-26)
+
+|link:../../adr/0004-dual-native-lua-and-legacy-hyprland-dispatch.adoc[0004]
+|Auto-Probed Native-Lua and Legacy Hyprland Dispatch with Bounded `reasonId`
+|Accepted
+|2026-09-26 (`v0.1.0-alpha.7` / `f7a2a49`)
+|===

@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: MIT
+= synapse-workspaces — User Manual
+:doctype: article
+:toc: left
+:toclevels: 3
+:icons: font
+:sectlinks:
+
+This manual explains how to use `synapse-workspaces` (`0.1.0-alpha.7`) on
+Synapse Linux desktops: organizing work across four horizontal bases and
+ordered vertical children, navigating with 3-finger gestures, using `Super+F`
+concurrent dedicated fullscreen, operating the `watch` / `reconcile` cleanup
+flow, and troubleshooting common issues.
+
+For system architecture, C4 views, and design decisions, see
+link:../arc42/arc42-template.adoc[Architecture Documentation (arc42)]. For exact
+machine schemas, see link:../json-contracts.md[JSON Contracts].
+
+== Desktop Topology Model
+
+`synapse-workspaces` organizes every desktop session around **four persistent
+horizontal base desktops** (`base:1` through `base:4`) and **bounded, ordered
+vertical children** beneath any base:
+
+[source,text]
+----
+base:1 — base:2 — base:3 — base:4
+           |
+         b2-c1   (ephemeral or persistent)
+           |
+         b2-c2   (ephemeral or persistent, or dedicated-fullscreen)
+----
+
+Hard limits enforced by the topology authority:
+
+* Exactly **4** horizontal base desktops (`base:1`–`base:4`).
+* Up to **8** vertical children per base.
+* Up to **32** vertical children total.
+* Child IDs (`b<base>-c<ordinal>`) and Hyprland workspace names
+  (`synapse-child-b<base>-c<ordinal>`) are generated automatically and never
+  shell-evaluated.
+
+// TODO: capture screenshot of Synapse desktop overview showing bases 1-4 and ordered vertical children beneath base:2
+
+== Getting Started
+
+=== Check Current Topology Status
+
+`status` works both inside a graphical Hyprland session and headlessly (for
+example over SSH or before Wayland starts). When Hyprland is not running,
+`status --format json` reports `"backendAvailable":false` while returning your
+durable topology.
+
+[source,sh]
+----
+synapse-workspaces status
+synapse-workspaces status --format json
+----
+
+=== Initialize Persistent Bases (`ensure-bases`)
+
+All persistent topology changes follow a safe two-step **plan → apply**
+workflow. First inspect the non-mutating plan, then apply with the exact
+`--revision` and `--confirm` token returned by the plan:
+
+[source,sh]
+----
+synapse-workspaces plan ensure-bases --format json
+synapse-workspaces apply ensure-bases \
+  --revision 0 --confirm ensure-bases:r0 --format json
+----
+
+Applying `ensure-bases` validates and writes
+`$XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf` (mode `0600`), which:
+
+1. Keeps workspaces `1`–`4` persistent.
+2. Sets `workspace_swipe_create_new = false` so horizontal swipes never spawn
+   untracked bases.
+3. Starts the single-instance `watch` daemon via
+   `exec-once = /usr/bin/synapse-workspaces watch --format json`.
+
+== Managing Vertical Child Desktops
+
+Each child desktop has a lifetime:
+
+* **`ephemeral`** — tracked in `topology.json` for your active work, without
+  adding a persistent rule to `45-synapse-workspaces.conf`.
+* **`persistent`** — recorded in `topology.json` **and** projected into
+  `45-synapse-workspaces.conf` as `workspace = name:synapse-child-..., persistent:true`.
+
+=== Create a Vertical Child
+
+[source,sh]
+----
+# 1. Inspect plan (non-mutating)
+synapse-workspaces plan create-child \
+  --base 2 --lifetime ephemeral --format json
+
+# 2. Apply with exact revision and confirmation token
+synapse-workspaces apply create-child \
+  --base 2 --lifetime ephemeral --revision 1 \
+  --confirm create-child:b2:ephemeral:r1 --format json
+----
+
+Creating a child immediately activates the new child workspace in Hyprland. If
+activation fails, both `topology.json` and `45-synapse-workspaces.conf` are
+rolled back automatically.
+
+=== Switch Directly to a Base or Child (`activate`)
+
+[source,sh]
+----
+synapse-workspaces activate base:3 --format json
+synapse-workspaces activate b2-c1 --format json
+----
+
+`activate` accepts only `base:1`..`base:4` or a child ID present in
+`topology.json`; unknown targets are rejected with exit code `2`.
+
+=== Remove an Empty Vertical Child
+
+A child can be removed only when Hyprland is reachable, the child workspace is
+not currently focused, and it has zero windows (`windows == 0`):
+
+[source,sh]
+----
+synapse-workspaces plan remove-child --id b2-c1 --format json
+synapse-workspaces apply remove-child --id b2-c1 \
+  --revision 2 --confirm remove-child:b2-c1:r2 --format json
+----
+
+== 3-Finger Gestures & Workspace Overview
+
+Synapse partitions touchpad gestures cleanly across desktop brokers:
+
+[cols="2,3,3",options="header"]
+|===
+|Gesture |Owner |Behavior
+
+|3-finger horizontal swipe
+|Hyprland bases (`1`–`4`)
+|Moves left/right across the 4 persistent horizontal bases; `workspace_swipe_create_new = false` prevents creating a 5th base.
+
+|3-finger vertical swipe
+|`synapse-workspaces` (`navigate up` / `navigate down`)
+|Moves vertically between a base and its ordered children. At a top or bottom edge, returns `changed:false, reason:"boundary"` (exit `0`) idempotently.
+
+|4-finger vertical swipe
+|`synapse-surface` (peer broker)
+|Owned by `synapse-surface`. Before opening a drawer, brokers call `synapse-workspaces overview dismiss` so an open workspace overview closes cleanly first.
+|===
+
+=== Vertical Navigation CLI
+
+[source,sh]
+----
+synapse-workspaces navigate down --format json
+synapse-workspaces navigate up --format json
+----
+
+After a successful vertical switch, `synapse-workspaces` sends a best-effort
+transition hint to Quickshell (`visualFeedback:true|false`). If Quickshell is
+not running, navigation still succeeds with `"visualFeedback":false`.
+
+// TODO: capture screenshot of vertical navigation transition feedback banner in Quickshell
+
+=== Workspace Overview Control
+
+[source,sh]
+----
+synapse-workspaces overview show --format json
+synapse-workspaces overview hide --format json
+synapse-workspaces overview dismiss --format json
+----
+
+`overview dismiss` closes the overview only if it is currently open (returning
+exit `0`, `"changed":true`), or exits `1` (`"changed":false`) when already
+closed, letting gesture brokers decide whether to open another surface.
+
+// TODO: capture screenshot of Quickshell workspace overview showing 4 bases and child indicators
+
+== Concurrent Dedicated Fullscreen (`Super+F`)
+
+Pressing `Super+F` (wired by your Synapse keybinding broker to
+`plan`/`apply dedicated-fullscreen`) moves the active normal window from a base
+desktop into its own purpose-marked ephemeral child in compositor fullscreen,
+keeping other base windows undisturbed.
+
+=== Entering Dedicated Fullscreen
+
+Eligibility requirements:
+
+* You are currently on a base desktop (`base:1`–`base:4`).
+* The active window is mapped, visible (`!hidden`), unpinned, not already
+  fullscreen, and does not already own a dedicated child.
+* Per-base (`8`) and total (`32`) child limits have not been reached.
+
+[source,sh]
+----
+# 1. Compute non-mutating plan and obtain opaque windowRef (w-<16-hex>)
+synapse-workspaces plan dedicated-fullscreen --format json
+
+# 2. Apply with exact windowRef, revision, and confirmation token
+synapse-workspaces apply dedicated-fullscreen \
+  --window-ref w-0123456789abcdef --revision 5 \
+  --confirm dedicated-fullscreen:enter:w-0123456789abcdef:b1-c3:r5 \
+  --format json
+----
+
+NOTE: Window titles, application classes, PIDs, and raw compositor addresses
+never appear in plans, confirmations, state files, or JSON outputs. Only the
+opaque `w-<16-hex>` reference is used.
+
+// TODO: capture screenshot of an active dedicated fullscreen child and status indicator on the bar
+
+=== Running Multiple Concurrent Sessions
+
+You can keep multiple dedicated fullscreen sessions active at the same time —
+across different bases (`b1-c7`, `b2-c8`, `b3-c10`) or stacked under the same
+base (`b2-c8`, `b2-c9`), up to the standard limits of 8 children per base and
+32 total.
+
+`status --format json` reports:
+
+* `"dedicatedFullscreen": {"active": false}` when none are active,
+* `"dedicatedFullscreen": {"active": true, "base": 1, "childId": "b1-c3"}` when
+  one is active, or
+* `"dedicatedFullscreen": {"active": true, "count": 4}` when multiple are
+  active, paired with `"dedicatedFullscreens": [{"base": 1, "childId": "b1-c7"}, ...]`.
+
+=== Exiting Dedicated Fullscreen
+
+While focused on an owned dedicated fullscreen child whose sole fullscreen
+window is the owned `windowRef`, invoking `Super+F` (`plan`/`apply dedicated-fullscreen`)
+generates an `exit` plan:
+
+[source,sh]
+----
+synapse-workspaces plan dedicated-fullscreen --format json
+synapse-workspaces apply dedicated-fullscreen \
+  --window-ref w-0123456789abcdef --revision 6 \
+  --confirm dedicated-fullscreen:exit:w-0123456789abcdef:b1-c3:r6 \
+  --format json
+----
+
+`apply` unsets fullscreen, moves that exact window back to its source base,
+focuses it, verifies restoration, and removes the empty ephemeral child.
+
+== Background Close Recovery (`watch` & `reconcile`)
+
+Entering dedicated fullscreen visibly authorizes `"arm owned close cleanup"` so
+that if the fullscreen application closes directly (quit or crash), its empty
+dedicated child is cleaned up automatically and focus returns to its parent
+base.
+
+=== The `watch` Daemon
+
+Hyprland starts a single foreground watcher per user session from
+`45-synapse-workspaces.conf`:
+
+[source,sh]
+----
+synapse-workspaces watch --format json
+----
+
+* Guarded by `$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock` (mode `0600`); a
+  second instance exits cleanly with code `0`.
+* Reads Hyprland's `.socket2.sock` directly without logging raw event payloads.
+* Reconnects automatically every 500 ms if the socket resets.
+* Check watcher state via `synapse-workspaces status` (`Close watcher: running`
+  or `"watcherRunning": true`).
+* `synapse-workspaces watch --once --format json` processes one relevant event
+  and exits (useful for diagnostics and automated tests).
+
+=== Manual Reconciliation (`reconcile`)
+
+You can run the exact same lock-protected cleanup routine manually at any time:
+
+[source,sh]
+----
+synapse-workspaces reconcile --format json
+----
+
+`reconcile` inspects every dedicated session independently:
+
+* **Closed and empty child:** activates its parent base (if focused) and
+  removes all safely closed children in one atomic revision
+  (`"reason":"window-closed"`).
+* **Owned window moved elsewhere (`owned-window-moved`):** leaves that child
+  untouched for manual inspection (exit `4` if nothing else was cleaned) without
+  blocking unrelated closed children.
+* **Another window occupies the child (`foreign-occupancy`):** leaves that
+  child untouched for manual inspection (exit `4` if nothing else was cleaned)
+  without blocking unrelated closed children.
+
+// TODO: capture screenshot of terminal output showing status and reconcile recovery after closing a dedicated fullscreen window
+
+== Configuration, State Files & Environment Variables
+
+=== Managed Files
+
+[cols="3,1,4",options="header"]
+|===
+|File |Mode |Role
+
+|`$XDG_STATE_HOME/synapse/workspaces/topology.json`
+|`0600`
+|Authoritative topology state (`state/v1`–`v3`). Never edit manually as a substitute for `plan`/`apply`.
+
+|`$XDG_STATE_HOME/synapse/workspaces/topology.json.lock`
+|`0600`
+|Process lock serializing `apply` and `reconcile`.
+
+|`$XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf`
+|`0600`
+|Verified Hyprland projection containing `exec-once` watcher, swipe guard, persistent bases `1`–`4`, and persistent children.
+
+|`$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock`
+|`0600`
+|Single-instance lock for `synapse-workspaces watch`.
+|===
+
+=== Diagnostic & Test Environment Variables
+
+[cols="2,4",options="header"]
+|===
+|Variable |Purpose
+
+|`SYNAPSE_WORKSPACES_HYPR_DISPATCH`
+|Optional `lua` or `legacy` override selecting one of the two compiled Hyprland dispatch families (default: auto-detected once per process via `hl.dsp.no_op()`). Any other value is rejected.
+
+|`SYNAPSE_WORKSPACES_STATE`
+|Absolute path override for `topology.json`.
+
+|`SYNAPSE_WORKSPACES_CONFIG`
+|Absolute path override for `45-synapse-workspaces.conf`.
+
+|`SYNAPSE_WORKSPACES_WATCH_LOCK`
+|Absolute path override for `watch.lock`.
+
+|`SYNAPSE_WORKSPACES_EVENT_STREAM`
+|Absolute path to a FIFO or regular file substituting for Hyprland's `.socket2.sock` in deterministic tests.
+
+|`SYNAPSE_WORKSPACES_HYPRCTL`, `SYNAPSE_WORKSPACES_HYPRLAND`, `SYNAPSE_WORKSPACES_QS`
+|Absolute executable path overrides used by isolated test harnesses.
+|===
+
+== Troubleshooting
+
+=== Exit Codes
+
+[cols="1,4",options="header"]
+|===
+|Exit Code |Meaning & Recommended Action
+
+|`0`
+|Success (or idempotent no-op such as vertical navigation at a topology boundary or `reconcile` with no closed sessions).
+
+|`1`
+|Runtime I/O error, failed `apply` (rolled back to prior revision), or `overview dismiss` when the overview was not open.
+
+|`2`
+|Invalid CLI arguments, unknown target, unready `apply`, or mismatched `--confirm` token. Re-run `plan` to inspect current readiness and confirmation.
+
+|`3`
+|Optional capability unavailable (Hyprland or Quickshell unreachable, `plan` not ready, malformed/duplicate compositor client inventory). Check that Hyprland / Quickshell is running.
+
+|`4`
+|Concurrency drift (`--revision` or `--window-ref` changed between `plan` and `apply`) or fail-closed `reconcile` retention (`owned-window-moved` or `foreign-occupancy`). Re-run `status` and `plan`, or move/close foreign windows before removing the child.
+|===
+
+=== Dedicated Fullscreen `reasonId` Reference
+
+When a structurally valid `apply dedicated-fullscreen` fails and rolls back
+(exit `1`), JSON output includes one locale-neutral `reasonId`:
+
+[cols="3,4",options="header"]
+|===
+|`reasonId` |Cause & Recovery
+
+|`synapse.workspaces.error.state-write`
+|Could not atomically write `topology.json`. Verify `$XDG_STATE_HOME` permissions, disk space, and that no symlinks exist along the state path.
+
+|`synapse.workspaces.error.config-apply`
+|`Hyprland --verify-config` rejected the projected config or `hyprctl reload` failed (prior config restored). Verify `Hyprland` binary health and config syntax.
+
+|`synapse.workspaces.error.move-window`
+|Hyprland rejected window move dispatch or did not return exact `ok`. Confirm the window is still open and check `SYNAPSE_WORKSPACES_HYPR_DISPATCH` if debugging Lua vs legacy mode.
+
+|`synapse.workspaces.error.activate-workspace`
+|Hyprland rejected workspace activation dispatch.
+
+|`synapse.workspaces.error.focus-window`
+|Hyprland rejected exact-window focus dispatch.
+
+|`synapse.workspaces.error.set-fullscreen` / `unset-fullscreen`
+|Hyprland rejected fullscreen toggle dispatch or focus drifted away from the target address before toggle.
+
+|`synapse.workspaces.error.verify-fullscreen` / `verify-restoration`
+|Post-condition verification via `hyprctl -j activewindow` did not observe the expected workspace and fullscreen state; window and topology were rolled back automatically.
+|===
+
+=== Common Issues
+
+* **`Close watcher: stopped` in `status`:** Ensure
+  `$XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf` is sourced by your
+  Hyprland configuration (or run `synapse-workspaces apply ensure-bases`), and
+  confirm `$XDG_RUNTIME_DIR` is set with mode `0700`.
+* **Hyprland native-Lua dispatch mismatch:** By default `synapse-workspaces`
+  probes `hyprctl dispatch hl.dsp.no_op()` automatically. To verify behavior in
+  a specific mode, test with `SYNAPSE_WORKSPACES_HYPR_DISPATCH=lua` or
+  `SYNAPSE_WORKSPACES_HYPR_DISPATCH=legacy`.
+* **Stale dedicated child after moving a window manually:** `reconcile` fails
+  closed (`owned-window-moved`) so your window is never disrupted. Once the
+  child workspace is empty and inactive, remove it explicitly with
+  `plan remove-child` → `apply remove-child` or wait for the moved window to
+  close and run `reconcile`.

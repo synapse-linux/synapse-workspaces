@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 660" width="960" height="660" role="img" aria-labelledby="title desc">
+  <title id="title">synapse-workspaces — C4 Container &amp; Component View</title>
+  <desc id="desc">Internal building blocks of the single C17 synapse-workspaces binary across src/main.c, src/state.c, src/backend.c, src/reconcile.c, src/watch.c, and linked libraries.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; }
+      .title { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 18px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; fill: #475569; }
+      .boundary { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.8; stroke-dasharray: 6 4; rx: 12; }
+      .boundary-lbl { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; font-weight: 700; fill: #1e3a8a; }
+      .comp { fill: #ffffff; stroke: #1d4ed8; stroke-width: 1.6; rx: 8; }
+      .comp-hdr { fill: #1d4ed8; }
+      .lib { fill: #f1f5f9; stroke: #475569; stroke-width: 1.5; rx: 8; }
+      .ext { fill: #ffffff; stroke: #64748b; stroke-width: 1.4; stroke-dasharray: 5 3; rx: 8; }
+      .lbl-w { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12.5px; font-weight: 700; fill: #ffffff; }
+      .lbl-d { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12.5px; font-weight: 700; fill: #0f172a; }
+      .txt { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 10.5px; fill: #334155; }
+      .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace; font-size: 10px; fill: #1e40af; }
+      .edge { stroke: #334155; stroke-width: 1.5; fill: none; }
+      .edge-lbl { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 9.8px; font-weight: 600; fill: #1e293b; }
+      .edge-bg { fill: #eff6ff; opacity: 0.94; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="660"/>
+  <text class="title" x="28" y="34">C4 Level 2/3 — Container &amp; Component View: synapse-workspaces</text>
+  <text class="subtitle" x="28" y="53">Single hardened C17 PIE executable (/usr/bin/synapse-workspaces) + public header include/synapse/workspaces.h</text>
+
+  <!-- Container boundary -->
+  <rect class="boundary" x="28" y="72" width="904" height="444"/>
+  <text class="boundary-lbl" x="44" y="95">Container: synapse-workspaces Binary (C17, -std=c17, PIE, RELRO+NOW, FORTIFY=3)</text>
+
+  <!-- Row 1: main.c -->
+  <rect class="comp" x="260" y="112" width="440" height="102"/>
+  <path class="comp-hdr" d="M 260 120 Q 260 112 268 112 L 692 112 Q 700 112 700 120 L 700 138 L 260 138 Z"/>
+  <text class="lbl-w" x="480" y="130" text-anchor="middle">CLI &amp; Plan/Apply Coordinator (src/main.c)</text>
+  <text class="txt" x="480" y="156" text-anchor="middle">Parses subcommands: status, plan, apply, activate, navigate, overview, reconcile, watch</text>
+  <text class="txt" x="480" y="172" text-anchor="middle">Builds plans, checks --revision / --confirm / --window-ref, executes dedicated rollback</text>
+  <text class="mono" x="480" y="192" text-anchor="middle">Schemas: status/v1, plan/v1, apply/v1, action/v1 | reasonId error taxonomy</text>
+
+  <!-- Row 2: state.c, reconcile.c, watch.c -->
+  <rect class="comp" x="48" y="254" width="272" height="114"/>
+  <path class="comp-hdr" d="M 48 262 Q 48 254 56 254 L 312 254 Q 320 254 320 262 L 320 280 L 48 280 Z"/>
+  <text class="lbl-w" x="184" y="272" text-anchor="middle">Topology State &amp; Config (src/state.c)</text>
+  <text class="txt" x="184" y="298" text-anchor="middle">flock topology.json.lock, O_NOFOLLOW 0600</text>
+  <text class="txt" x="184" y="314" text-anchor="middle">Validates state/v1..v3 &amp; canonical downgrade</text>
+  <text class="txt" x="184" y="330" text-anchor="middle">Renders 45-synapse-workspaces.conf,</text>
+  <text class="txt" x="184" y="346" text-anchor="middle">staged verify &amp; reload rollback</text>
+
+  <rect class="comp" x="344" y="254" width="272" height="114"/>
+  <path class="comp-hdr" d="M 344 262 Q 344 254 352 254 L 608 254 Q 616 254 616 262 L 616 280 L 344 280 Z"/>
+  <text class="lbl-w" x="480" y="272" text-anchor="middle">Session Reconciler (src/reconcile.c)</text>
+  <text class="txt" x="480" y="298" text-anchor="middle">Inspects every dedicated session under lock</text>
+  <text class="txt" x="480" y="314" text-anchor="middle">Re-checks absent windowRef &amp; empty child</text>
+  <text class="txt" x="480" y="330" text-anchor="middle">Activates parent base; fails closed on moved</text>
+  <text class="txt" x="480" y="346" text-anchor="middle">or foreign occupancy; atomic multi-cleanup</text>
+
+  <rect class="comp" x="640" y="254" width="272" height="114"/>
+  <path class="comp-hdr" d="M 640 262 Q 640 254 648 254 L 904 254 Q 912 254 912 262 L 912 280 L 640 280 Z"/>
+  <text class="lbl-w" x="776" y="272" text-anchor="middle">Event Stream Watcher (src/watch.c)</text>
+  <text class="txt" x="776" y="298" text-anchor="middle">Single-instance watch.lock (LOCK_EX|LOCK_NB)</text>
+  <text class="txt" x="776" y="314" text-anchor="middle">Direct AF_UNIX .socket2.sock (4 KiB max line)</text>
+  <text class="txt" x="776" y="330" text-anchor="middle">Filters 4 event prefixes; 50 ms settle</text>
+  <text class="txt" x="776" y="346" text-anchor="middle">Never logs payloads; 500 ms reconnect</text>
+
+  <!-- Row 3: backend.c & Shared Libraries -->
+  <rect class="comp" x="48" y="402" width="568" height="98"/>
+  <path class="comp-hdr" d="M 48 410 Q 48 402 56 402 L 608 402 Q 616 402 616 410 L 616 428 L 48 428 Z"/>
+  <text class="lbl-w" x="332" y="420" text-anchor="middle">Compositor &amp; Shell Adapter (src/backend.c)</text>
+  <text class="txt" x="332" y="446" text-anchor="middle">sw_run_capture: direct fork/exec, O_NONBLOCK poll, 2 s timeout, 256 KiB output cap (no shell)</text>
+  <text class="txt" x="332" y="462" text-anchor="middle">Parses hyprctl workspaces/monitors/activewindow/clients; computes FNV-1a w-&lt;hex&gt; windowRef</text>
+  <text class="mono" x="332" y="482" text-anchor="middle">Auto-probe hl.dsp.no_op() -&gt; native-Lua or legacy dispatch (exact ok) | qs -c synapse IPC</text>
+
+  <rect class="lib" x="640" y="402" width="272" height="98"/>
+  <text class="lbl-d" x="776" y="428" text-anchor="middle">Linked C Libraries</text>
+  <text class="txt" x="776" y="448" text-anchor="middle">libsynapse-core: XDG paths, mkdir_p,</text>
+  <text class="txt" x="776" y="464" text-anchor="middle">synapse_atomic_write, read_file, json_string</text>
+  <text class="txt" x="776" y="482" text-anchor="middle">libjson-c: strict JSON tokener &amp; serializer</text>
+
+  <!-- Bottom External Dependencies -->
+  <rect class="ext" x="48" y="548" width="272" height="86"/>
+  <text class="lbl-d" x="184" y="574" text-anchor="middle">XDG State &amp; Config Files</text>
+  <text class="txt" x="184" y="593" text-anchor="middle">topology.json + .lock (mode 0600)</text>
+  <text class="txt" x="184" y="610" text-anchor="middle">45-synapse-workspaces.conf (mode 0600)</text>
+
+  <rect class="ext" x="344" y="548" width="272" height="86"/>
+  <text class="lbl-d" x="480" y="574" text-anchor="middle">Hyprland &amp; Quickshell Processes</text>
+  <text class="txt" x="480" y="593" text-anchor="middle">hyprctl, Hyprland --verify-config</text>
+  <text class="txt" x="480" y="610" text-anchor="middle">qs -c synapse ipc call</text>
+
+  <rect class="ext" x="640" y="548" width="272" height="86"/>
+  <text class="lbl-d" x="776" y="574" text-anchor="middle">Hyprland Socket &amp; Watch Lock</text>
+  <text class="txt" x="776" y="593" text-anchor="middle">$XDG_RUNTIME_DIR/hypr/&lt;sig&gt;/.socket2.sock</text>
+  <text class="txt" x="776" y="610" text-anchor="middle">$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock</text>
+
+  <!-- Internal edges -->
+  <path class="edge" d="M 350 214 L 220 254" marker-end="url(#arrow)"/>
+  <path class="edge" d="M 480 214 L 480 254" marker-end="url(#arrow)"/>
+  <path class="edge" d="M 610 214 L 740 254" marker-end="url(#arrow)"/>
+
+  <path class="edge" d="M 640 311 L 616 311" marker-end="url(#arrow)"/>
+  <path class="edge" d="M 344 311 L 320 311" marker-end="url(#arrow)"/>
+
+  <path class="edge" d="M 220 368 L 220 402" marker-end="url(#arrow)"/>
+  <path class="edge" d="M 480 368 L 480 402" marker-end="url(#arrow)"/>
+
+  <!-- External edges -->
+  <path class="edge" d="M 118 368 L 118 548" marker-end="url(#arrow)"/>
+  <path class="edge" d="M 420 500 L 420 548" marker-end="url(#arrow)"/>
+  <path class="edge" d="M 885 368 L 885 390 L 924 390 L 924 532 L 776 532 L 776 548" marker-end="url(#arrow)"/>
+
+  <!-- Edge labels -->
+  <rect class="edge-bg" x="228" y="220" width="90" height="16"/>
+  <text class="edge-lbl" x="273" y="232" text-anchor="middle">lock / state / cfg</text>
+  <rect class="edge-bg" x="486" y="224" width="60" height="16"/>
+  <text class="edge-lbl" x="516" y="236" text-anchor="middle">reconcile</text>
+  <rect class="edge-bg" x="652" y="220" width="82" height="16"/>
+  <text class="edge-lbl" x="693" y="232" text-anchor="middle">watch / status</text>
+  <text class="edge-lbl" x="266" y="389" text-anchor="middle">verify / reload</text>
+  <text class="edge-lbl" x="536" y="389" text-anchor="middle">clients / dispatch</text>
+  <text class="edge-lbl" x="150" y="534" text-anchor="middle">atomic 0600</text>
+  <text class="edge-lbl" x="488" y="534" text-anchor="middle">direct argv pipes</text>
+  <text class="edge-lbl" x="850" y="527" text-anchor="middle">AF_UNIX + flock</text>
+</svg>

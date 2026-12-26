@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+= ADR 0001: Local C17 Topology Authority with Revision-Checked Plan/Apply
+
+* **Status:** Accepted
+* **Date:** 2026-08-25 (refined through 2026-09-26 in `f7a2a49`)
+* **Origin:** `v0.1.0-alpha.1` (`cee873d`)
+
+== Context
+
+Desktop compositors such as Hyprland manage dynamic numbered workspaces, while
+shell components such as Quickshell render transient UI projections. Treating
+either compositor workspace numbers or QML state as topology authority allows
+gesture swipes, reloads, or UI restarts to drift or corrupt the user's
+4-base × vertical-child desktop layout. Furthermore, Synapse policy requires
+authoritative cores to be written in C17, remain usable without Wayland, avoid
+shell evaluation, and expose bounded, locale-neutral JSON contracts.
+
+== Decision
+
+1. Implement `synapse-workspaces` as an independent C17 binary backed by
+   `libsynapse-core` and `libjson-c` that owns durable topology state in
+   `$XDG_STATE_HOME/synapse/workspaces/topology.json` (mode `0600`,
+   `O_NOFOLLOW`, atomic rename, protected by `flock` on `topology.json.lock`).
+2. Fix horizontal bases to `base:1`..`base:4` (`SYNAPSE_WORKSPACES_BASE_COUNT=4`)
+   and bound vertical children to 8 per base and 32 total, with locally
+   generated IDs (`b<base>-c<ordinal>`) and workspace names
+   (`synapse-child-b<base>-c<ordinal>`).
+3. Require non-mutating `plan` followed by `apply` carrying `--revision` and
+   exact `--confirm` tokens for all persistent topology mutations
+   (`ensure-bases`, `create-child`, `remove-child`, `dedicated-fullscreen`).
+4. Project persistent rules into
+   `$XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf` (`workspace_swipe_create_new = false`,
+   persistent bases `1`–`4`, and validated persistent children only), verifying
+   with `Hyprland --verify-config -c <staged>` before atomic publication and
+   rolling back both config and state if reload or activation fails.
+5. Keep focus actions (`activate`, `navigate`, `overview`) bounded to validated
+   targets and separate from persistent topology mutations; keep `status`
+   operational headlessly (`backendAvailable:false`).
+
+== Consequences
+
+* **Positive:** Topology survives Hyprland reloads and Quickshell restarts;
+  stale concurrent callers fail deterministically with exit code `4`; headless
+  inspection works without Wayland; no shell evaluation or arbitrary dispatcher
+  strings can enter the compositor boundary.
+* **Trade-offs:** Callers must execute a two-step `plan` → `apply` flow for
+  persistent mutations and handle revision conflicts (`exit 4`) or unavailable
+  compositor capabilities (`exit 3`).
