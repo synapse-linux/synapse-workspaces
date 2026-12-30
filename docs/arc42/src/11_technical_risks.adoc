@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+[[section-risks-and-technical-debts]]
+== Risks and Technical Debt
+
+The items below reflect verified repository and architectural realities at
+commit `f7a2a49` (`0.1.0-alpha.7` MIT source candidate).
+
+[cols="1,3,1,1,1,4,2",options="header"]
+|===
+|# |Item |Type |Impact |Likelihood / Priority |Mitigation |Reference
+
+|1
+|**Divergent unmerged branch topology (`feature/native-lua-dispatch` vs `f7a2a49` vs `develop`/`main`)** — `feature/native-lua-dispatch` (`1ca3efe`, tagged `v0.1.0-alpha.7`, GPL-licensed) and `feature/iso-package-mit-20260926` (`f7a2a49`, MIT-licensed with native-Lua dispatch carried directly atop `e1de385`) are sibling branches that have not yet been reconciled into `develop` or `main` (`e1de385`, `v0.1.0-alpha.6`).
+|Debt
+|Medium
+|High
+|Keep the historical GPL `0.1.0.alpha7-1` archive unmutated; complete authorized Git Flow integration into `develop` and a clean MIT release branch (`release/*`) before tagging/publishing a new package release.
+|`docs/LICENSE-AUTHORITY.md`, `git log`
+
+|2
+|**Hyprland IPC, JSON schema, and native-Lua expression coupling** — `src/backend.c` depends on Hyprland's `-j workspaces`/`monitors`/`activewindow`/`clients` fields, `.socket2.sock` event prefixes, and four exact `hl.dsp.*` Lua expression signatures (`hl.dsp.no_op()`, `hl.dsp.focus`, `hl.dsp.window.move`, `hl.dsp.window.fullscreen`). Upstream Hyprland changes can break dispatch or JSON parsing.
+|Risk
+|High
+|Medium
+|Keep all dispatch expressions strictly isolated inside `src/backend.c`; require exact `ok` acknowledgement so silent rejections fail closed and roll back; maintain both native-Lua and legacy fixture suites in `tests/run.sh` and support `SYNAPSE_WORKSPACES_HYPR_DISPATCH=lua\|legacy`.
+|`src/backend.c`, `ADR 0004`
+
+|3
+|**Pre-definitive CLI man pages across 64 pinned locales** — Synapse localization policy requires man pages for all 64 pinned CachyOS/Synapse GUI locales once a CLI is declared definitive (with exact untranslated CLI literals). `synapse-workspaces` is currently `0.1.0-alpha.7` and ships no man pages yet.
+|Debt
+|Low
+|Medium
+|Defer localized man-page generation until the CLI reaches definitive (non-alpha) status; keep deterministic `en_US` CLI output and exact untranslated literals documented in `docs/usermanual/index.adoc` and `docs/json-contracts.md`.
+|Workspace `LOCALIZATION-POLICY.md`
+
+|4
+|**Non-cryptographic 64-bit FNV-1a `windowRef` hash & PID reuse** — `window_ref_build` (`src/backend.c`) hashes `(address, pid, stableId)` with 64-bit FNV-1a. While fast and opaque, it is non-cryptographic; a collision or reused PID/address across rapid window churn is theoretically possible.
+|Risk
+|Medium
+|Low
+|`sw_backend_window_by_ref` scans all clients and fails closed (`EEXIST`, exit `3`) if two windows yield the same `windowRef`; `apply_dedicated` re-verifies exact workspace and `fullscreen` state immediately before and after mutation. Consider keyed/cryptographic truncation if threat model expands.
+|`src/backend.c`, `ADR 0002`
+
+|5
+|**Single focused-monitor model in `sw_backend_snapshot_load`** — `sw_backend_snapshot_load` reads only the single monitor where `focused == true` to determine `current_id`/`current_name` and enforces a global `SW_OBS_MAX` (`64`) workspace observation ceiling.
+|Debt
+|Medium
+|Medium
+|Document single-focused-monitor semantics explicitly; validate multi-monitor focus identity before any graphical shell/plugin qualification and expand snapshot modeling if per-monitor base pinning is adopted.
+|`src/backend.c`
+
+|6
+|**Hard-coded `/usr/bin/synapse-workspaces` in generated `45-synapse-workspaces.conf`** — Both `data/45-synapse-workspaces.conf` and `sw_config_render` (`src/state.c`) emit `exec-once = /usr/bin/synapse-workspaces watch --format json`, which assumes `PREFIX=/usr` installations.
+|Debt
+|Low
+|Low
+|Acceptable for canonical `/usr` Synapse Linux packages; if non-`/usr` prefix installs become a supported deployment target, parameterize the watcher path at build time via `BINDIR`.
+|`src/state.c`, `Makefile`
+
+|7
+|**Graphical plugin qualification & signed publication remain pending** — Commit `f7a2a49` is an MIT source candidate, not a signed public package release, graphical plugin qualification, or ISO image admission.
+|Risk
+|Medium
+|Medium
+|Keep source qualification, packaging, signing, live Hyprland/Quickshell validation, and ISO admission as separate explicit gates; never silently overwrite accepted live binaries.
+|`docs/LICENSE-AUTHORITY.md`
+|===

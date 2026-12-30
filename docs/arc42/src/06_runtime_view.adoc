@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+[[section-runtime-view]]
+== Runtime View
+
+This chapter documents the architecturally significant runtime paths where
+concurrency locking, compositor coupling, and rollback guarantees matter most.
+
+.Runtime sequence overview for Guarded Dedicated Fullscreen Enter (Flow A) and Event-Driven Close Reconciliation (Flow B)
+image::../../c4/images/03-runtime-flows.svg[Runtime sequence diagram showing Flow A dedicated fullscreen enter with rollback and Flow B event-driven watch and reconcile close cleanup,width=760]
+
+=== Scenario 1: Guarded Dedicated Fullscreen Enter & Rollback
+
+1. **Non-mutating plan (`plan dedicated-fullscreen`):** `main.c` loads
+   `topology.json` without modifying it, captures `hyprctl -j workspaces`,
+   `monitors`, and `activewindow` via `backend.c`, and computes the opaque
+   `w-<16-hex>` `windowRef`. `sw_plan_build_dedicated` verifies the user is on
+   a base (`1`–`4`), the active window is mapped, unpinned, non-fullscreen
+   (`fullscreen == 0`, `fullscreenClient == 0`), does not already own a dedicated
+   child, and per-base/total child limits allow allocation. It emits `plan/v1`
+   with `expectedRevision`, `windowRef`, `childId`, `effects` (including
+   `"arm owned close cleanup"`), and exact `confirmation`.
+2. **Locked revalidation (`apply dedicated-fullscreen`):** `apply_dedicated`
+   acquires exclusive `flock` on `topology.json.lock`, reloads durable state,
+   and re-reads compositor snapshot and active window. Any revision mismatch or
+   active-window change aborts immediately with exit code `4`. Missing/mismatched
+   confirmation aborts with exit code `2`.
+3. **Durable record & config projection:** The new ephemeral child
+   (`purpose: "dedicated-fullscreen"`, `windowRef`) is appended, `nextOrdinal`
+   and `revision` increment, `topology.json` is written atomically (upgrading
+   canonically to `state/v2` for 1 session or `state/v3` for ≥ 2), and
+   `45-synapse-workspaces.conf` is verified and applied. Failure here triggers
+   rollback and emits `synapse.workspaces.error.state-write` or `config-apply`.
+4. **Compositor transition & verification:** `backend.c` probes
+   `hl.dsp.no_op()` once (if not cached/overridden) and executes exact-`ok`
+   dispatches in order: move window to `name:synapse-child-b<base>-c<ord>` →
+   activate child workspace → focus window → set fullscreen (`2`) → re-read
+   `activewindow` and assert `windowRef`, workspace, and `fullscreen == 2`.
+5. **Failure rollback:** If any dispatch or post-verification fails,
+   `backend_return_to_base` unsets fullscreen, moves the window back to its
+   source base, activates the base, and focuses the window; `restore_topology`
+   and `sw_config_apply` restore the prior state/config; `apply/v1` returns
+   `applied:false`, the prior revision, and one bounded `reasonId` (exit `1`).
+
+=== Scenario 2: Guarded Dedicated Fullscreen Exit
+
+When invoked while focused on an owned dedicated child, `plan dedicated-fullscreen`
+verifies that the child workspace has exactly `1` window matching the stored
+`windowRef` with `fullscreen == 2`, and emits an `operation: "exit"` plan.
+During `apply`, `apply_dedicated` first unsets fullscreen, moves the window back
+to its source base, activates the base, focuses the window, and verifies
+`fullscreen == 0` on the base; only then does it remove the child from
+`topology.json` (downgrading `v3`→`v2`→`v1` canonically) and re-project config.
+Failure during compositor restoration returns the window to the dedicated child;
+failure during state/config write restores prior state/config and returns the
+window to the child.
+
+=== Scenario 3: Event-Driven Close Reconciliation (`watch` → `reconcile`)
+
+1. `watch` acquires a non-blocking exclusive `flock` on `watch.lock` (duplicate
+   instances exit `0`), connects over `AF_UNIX` to `.socket2.sock`, runs an
+   initial quiet `sw_dedicated_reconcile`, and polls for lines ≤ 4 KiB
+   (overlong lines are discarded without processing or logging).
+2. On matching prefix (`closewindow>>`, `destroyworkspace>>`, `movewindow>>`,
+   or `workspace>>`), `watch` sleeps 50 ms to let compositor state settle and
+   calls `sw_dedicated_reconcile`.
+3. Under `topology.json.lock`, `reconcile.c` loads snapshots and checks every
+   dedicated child's `windowRef` against `hyprctl -j clients`:
+   * If `windowRef` is still present in its child: `session-active` (keep).
+   * If `windowRef` is present elsewhere: `owned-window-moved` (fail closed, keep).
+   * If `windowRef` is absent but child reports `windows > 0`: `foreign-occupancy` (fail closed, keep).
+   * If `windowRef` is absent and child is empty: add to candidate list.
+4. If any candidate child is currently focused, `reconcile` activates its
+   recorded parent base (`1`–`4`). It then re-loads `workspaces`/`monitors` and
+   re-verifies every candidate via `clients` under the same lock to prevent
+   TOCTOU races.
+5. All verified-safe closed children are removed in one atomic revision increment
+   and state/config publish (with rollback on write/apply error). If zero
+   children were safely removable and any session was moved or foreign-occupied,
+   `reconcile` exits `4`.
+
+=== Scenario 4: Vertical Navigation & Overview Dismiss
+
+* `navigate up|down` loads `topology.json` and compositor snapshot, determines
+  the adjacent base or child in the current base's ordered child list, returns
+  `changed:false, reason:"boundary"` at edges (exit `0`), otherwise dispatches
+  the validated workspace target and sends a best-effort
+  `qs -c synapse ipc call synapse workspaceTransition ...` notification
+  (`visualFeedback:true|false`).
+* `overview dismiss` invokes `workspaceOverviewCloseIfOpen` via `qs` IPC and
+  maps `"closed"` → exit `0` (`changed:true`), `"not-open"` → exit `1`
+  (`changed:false`), and missing provider → exit `3`, allowing `synapse-surface`
+  or gesture brokers to consume a gesture without simultaneously opening another
+  drawer.
+
+=== Scenario 5: Headless Status Inspection
+
+When Wayland or `hyprctl` is unavailable, `status --format json` loads
+`topology.json`, checks `configManaged` and `watcherRunning` from local files,
+sets `backendAvailable:false` and `current:{"kind":"unavailable"}`, and returns
+exit `0` with the full durable topology and hard limits.

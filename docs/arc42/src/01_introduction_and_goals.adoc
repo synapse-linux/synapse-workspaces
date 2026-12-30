@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+[[section-introduction-and-goals]]
+== Introduction and Goals
+
+`synapse-workspaces` (`0.1.0-alpha.7`, MIT source candidate at commit `f7a2a49`)
+is the independent C17 workspace topology authority for Synapse Linux desktops.
+It owns a fixed four-base horizontal workspace spine (`base:1`–`base:4`) and
+bounded, ordered vertical child desktops (`b<base>-c<ordinal>`), projecting
+persistent rules to Hyprland without treating compositor workspace numbers or
+Quickshell presentation state as authoritative.
+
+=== Requirements Overview
+
+* **Fixed horizontal spine and bounded vertical children:** Keep exactly 4
+  persistent horizontal bases (`base:1`..`base:4`), disable gesture-created
+  horizontal workspaces, and allow at most 8 ordered vertical children per base
+  and 32 children total with locally generated identifiers.
+* **Revision-checked plan/apply mutations:** Separate non-mutating `plan`
+  computation from lock-protected `apply` execution requiring exact
+  `--revision` and `--confirm` tokens for `ensure-bases`, `create-child`,
+  `remove-child`, and `dedicated-fullscreen`.
+* **Concurrent dedicated fullscreen:** Isolate one or more active normal
+  windows from base desktops into purpose-marked ephemeral children across or
+  within bases, identified solely by opaque `w-<16-hex>` references, with full
+  compositor and state rollback on error and bounded locale-neutral `reasonId`
+  reporting.
+* **Automatic fail-closed close recovery:** Run one foreground C event watcher
+  (`watch`) over Hyprland's `.socket2.sock` that triggers idempotent
+  `reconcile` cleanup of safely closed dedicated sessions without logging raw
+  event payloads or deleting moved/foreign-occupied children.
+* **Dual Hyprland dispatch and bounded shell actions:** Auto-probe native-Lua
+  vs legacy Hyprland dispatch once per process, require exact `ok`
+  acknowledgements, expose bounded `activate`, `navigate`, and `overview`
+  actions, and remain operational headlessly for `status`.
+
+=== Quality Goals
+
+[cols="1,2,4,3",options="header"]
+|===
+|Priority |Quality Goal |Motivation |Primary Architectural Levers
+
+|1
+|Integrity & Safety (Fail-Closed Topology)
+|Prevent silent workspace corruption, stale-state races, symlink hijacks, or unintended window loss during concurrent actions and reloads.
+|Exclusive `flock`, monotonic `revision` checks, exact `--confirm`, `O_NOFOLLOW` mode `0600` atomic writes, `Hyprland --verify-config`, transactional rollback.
+
+|2
+|Privacy & Input Containment
+|Ensure untrusted application strings (window titles, classes, PIDs, raw addresses) never enter compositor commands, JSON contracts, confirmations, or logs.
+|Locally generated IDs, opaque FNV-1a `w-<hex>` references, compile-time argv/Lua templates, no shell execution, zero raw event payload logging.
+
+|3
+|Interoperability & Graceful Degradation
+|Work consistently across native-Lua and legacy Hyprland sessions, optional Quickshell presentation hosts, and headless environments without Wayland.
+|Single `hl.dsp.no_op()` capability probe, `SYNAPSE_WORKSPACES_HYPR_DISPATCH` override, explicit exit code `3`, best-effort transition feedback, headless `status`.
+
+|4
+|Predictability & Resource Boundedness
+|Guarantee fast, bounded execution for short-lived gesture/keybinding invocations and the long-lived foreground watcher.
+|Hard limits (4 bases, 8/base, 32 total, 64 KiB state, 256 KiB capture, 2 s subprocess timeout, 4 KiB event line, single-instance `watch.lock`).
+|===
+
+=== Stakeholders
+
+[cols="2,2,5",options="header"]
+|===
+|Role |Contact / Owner |Expectations
+
+|Synapse Desktop User
+|End users of Synapse Linux
+|Deterministic 4-base horizontal and vertical child navigation, reliable 3-finger gestures and `Super+F` dedicated fullscreen, clean return to base when fullscreen apps close.
+
+|Synapse Workspace Owner & Maintainer
+|Mario Giustiniani (sole author through `1ca3efe` / `f7a2a49`)
+|MIT-licensed C17 core free of third-party vendoring, strict compiler/sanitizer/hardening compliance, clean Git Flow history, verifiable packaging boundary.
+
+|Presentation & Broker Integrators
+|Quickshell bar/overview, gesture brokers, `synapse-surface`
+|Stable versioned JSON contracts (`synapse.workspaces.*/v1`), exact exit codes (`0`–`4`), locale-neutral `reasonId` codes, non-blocking `overview dismiss`.
+
+|Release & Packaging Engineers
+|Synapse Linux ISO / Pacman maintainers
+|Reproducible x86-64-baseline PIE build, clean `Makefile` `install`/`test` targets, explicit license authority, zero runtime mutations during build/test.
+|===

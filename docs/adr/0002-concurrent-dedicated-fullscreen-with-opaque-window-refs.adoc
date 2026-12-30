@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+= ADR 0002: Concurrent Dedicated Fullscreen with Opaque Window References
+
+* **Status:** Accepted
+* **Date:** 2026-08-26 (refined through 2026-09-26 in `f7a2a49`)
+* **Origin:** `v0.1.0-alpha.4` (`4bb392a`) and `v0.1.0-alpha.6` (`e1de385`)
+
+== Context
+
+Users need `Super+F` dedicated fullscreen that isolates an active normal window
+from a base desktop into its own ephemeral vertical child and restores that
+exact window to its source base on exit—without leaking sensitive window
+titles, application classes, PIDs, or raw compositor addresses into CLI
+confirmations, JSON contracts, logs, or persisted state. Users also need
+multiple independent dedicated fullscreen sessions simultaneously across bases
+or stacked beneath one base.
+
+== Decision
+
+1. Identify candidate and owned windows exclusively by an opaque 18-character
+   lowercase hex token `w-<16-hex>` computed via 64-bit FNV-1a over
+   `(address, 0x00, pid, 0x00, stableId)` inside `src/backend.c`. Never emit
+   raw addresses, PIDs, window titles, or class names in JSON contracts,
+   confirmations, or state files.
+2. Require `plan dedicated-fullscreen` to validate eligibility (enter: mapped,
+   unpinned, non-fullscreen normal window on a base without an existing owned
+   child; exit: current workspace is an owned dedicated child whose sole
+   fullscreen window matches `windowRef`) and emit an exact confirmation token
+   binding operation, `windowRef`, generated `childId`, and `expectedRevision`.
+3. Re-read topology and active window under `topology.json.lock` during `apply`,
+   failing with exit code `4` on any revision or window drift, and rolling back
+   compositor window placement, fullscreen state, topology state, and config
+   projection if any transition or post-condition verification step fails.
+4. Support multiple concurrent dedicated sessions up to the standard limits
+   (8 per base, 32 total), persisted via canonical state schema versioning:
+   `synapse.workspaces.state/v1` (0 dedicated sessions),
+   `synapse.workspaces.state/v2` (exactly 1), and
+   `synapse.workspaces.state/v3` (2 or more), failing closed on duplicate
+   `windowRef` entries or noncanonical session counts and automatically
+   downgrading when sessions end.
+
+== Consequences
+
+* **Positive:** Privacy-preserving window targeting; session-local ownership
+  allows concurrent dedicated fullscreen across and within bases; backward read
+  compatibility with v1/v2 state files; deterministic rollback prevents half-moved
+  windows or orphaned child records.
+* **Trade-offs:** 64-bit FNV-1a is non-cryptographic (collision risk is
+  mitigated by duplicate detection in `sw_backend_window_by_ref`, which fails
+  closed with `EEXIST` / exit code `3`).

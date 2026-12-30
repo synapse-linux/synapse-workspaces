@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 CC ?= cc
 PKG_CONFIG ?= pkg-config
 PREFIX ?= /usr
@@ -43,6 +44,7 @@ $(TARGET): $(OBJECTS)
 		$(shell $(PKG_CONFIG) --libs json-c) $(LDLIBS)
 
 test: $(TARGET)
+	python3 -B tests/test_distribution.py
 	LD_LIBRARY_PATH="$(CORE_ROOT)$(PREFIX)/lib$${LD_LIBRARY_PATH:+:$${LD_LIBRARY_PATH}}" \
 		./tests/run.sh "$(abspath $(TARGET))"
 
@@ -54,6 +56,7 @@ install: $(TARGET)
 	install -D -m 0644 CHANGELOG.md "$(DESTDIR)$(DATADIR)/doc/synapse-workspaces/CHANGELOG.md"
 	install -D -m 0644 docs/json-contracts.md "$(DESTDIR)$(DATADIR)/doc/synapse-workspaces/json-contracts.md"
 	install -D -m 0644 LICENSE "$(DESTDIR)$(DATADIR)/licenses/synapse-workspaces/LICENSE"
+	install -D -m 0644 docs/LICENSE-AUTHORITY.md "$(DESTDIR)$(DATADIR)/doc/synapse-workspaces/LICENSE-AUTHORITY.md"
 
 clean:
 	rm -rf "$(BUILD_DIR)"

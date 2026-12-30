@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Synapse Workspaces agent contract
 
 - The authoritative topology and mutation core is C17 and remains useful without Wayland.

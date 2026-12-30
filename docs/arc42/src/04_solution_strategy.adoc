@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+[[section-solution-strategy]]
+== Solution Strategy
+
+The architecture achieves the quality goals from
+<<section-introduction-and-goals>> through five reinforcing design choices.
+Individual rationale and trade-offs are recorded in
+<<section-design-decisions>>.
+
+[cols="2,3,3,1",options="header"]
+|===
+|Quality Goal |Architectural Strategy |Implementation Mechanism |ADR
+
+|Integrity & Safety
+|Treat local XDG state as sole topology authority; require two-phase plan/apply with optimistic concurrency and atomic rollback.
+|Exclusive `flock` (`topology.json.lock`), monotonic `revision`, exact `--confirm`, `Hyprland --verify-config` staging before atomic mode `0600` publish, compositor + state restoration on any failed apply step.
+|link:../../adr/0001-local-c17-topology-authority-and-plan-apply.adoc[0001]
+
+|Privacy & Input Containment
+|Eliminate untrusted application strings and shell interpolation across the entire data plane.
+|Generated IDs (`b<base>-c<ordinal>`), opaque 64-bit FNV-1a `w-<16-hex>` window refs, strict selector regex/character validators, compile-time argv and Lua templates, zero logging of `.socket2.sock` payloads.
+|link:../../adr/0002-concurrent-dedicated-fullscreen-with-opaque-window-refs.adoc[0002]
+
+|Fail-Closed Recovery
+|Decouple automatic dedicated-session cleanup from interactive prompts while isolating anomalies per session.
+|Single-instance foreground `watch` daemon over `AF_UNIX` `.socket2.sock` calling lock-protected, double-verified `reconcile`; moved or foreign-occupied children remain untouched without blocking unrelated safe cleanup.
+|link:../../adr/0003-single-instance-event-watcher-and-fail-closed-reconcile.adoc[0003]
+
+|Interoperability & Graceful Degradation
+|Detect compositor dispatch dialect dynamically and isolate optional presentation providers.
+|One `hl.dsp.no_op()` probe per CLI process (`SYNAPSE_WORKSPACES_HYPR_DISPATCH` override), exact `ok` verification, bounded `reasonId` taxonomy, headless `status`, best-effort Quickshell transition feedback.
+|link:../../adr/0004-dual-native-lua-and-legacy-hyprland-dispatch.adoc[0004]
+
+|Predictability & Resource Boundedness
+|Keep the authority in a single minimal C17 binary with static array ceilings and bounded non-blocking I/O.
+|Compile-time constants (`4` bases, `8`/base, `32` total), `poll`-driven pipe reader (2 s timeout, 256 KiB cap), 4 KiB event line cap, 64 KiB state cap, canonical v1/v2/v3 state representation.
+|link:../../adr/0001-local-c17-topology-authority-and-plan-apply.adoc[0001], link:../../adr/0002-concurrent-dedicated-fullscreen-with-opaque-window-refs.adoc[0002]
+|===

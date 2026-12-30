@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #ifndef SYNAPSE_WORKSPACES_INTERNAL_H
 #define SYNAPSE_WORKSPACES_INTERNAL_H
 

@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" role="img" aria-labelledby="title desc">
+  <title id="title">synapse-workspaces — C4 Deployment View</title>
+  <desc id="desc">Deployment topology across /usr package files, XDG state/config/runtime directories, Hyprland graphical session, and headless operation.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; }
+      .title { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 18px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12px; fill: #475569; }
+      .host { fill: #ffffff; stroke: #475569; stroke-width: 1.8; rx: 12; }
+      .host-lbl { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .node { fill: #f8fafc; stroke: #64748b; stroke-width: 1.4; rx: 8; }
+      .node-blue { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.5; rx: 8; }
+      .node-opt { fill: #f8fafc; stroke: #64748b; stroke-width: 1.4; stroke-dasharray: 5 3; rx: 8; }
+      .lbl-d { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12.5px; font-weight: 700; fill: #0f172a; }
+      .lbl-b { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 12.5px; font-weight: 700; fill: #1e3a8a; }
+      .txt { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 10.5px; fill: #334155; }
+      .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace; font-size: 10px; fill: #0f172a; }
+      .edge { stroke: #334155; stroke-width: 1.5; fill: none; }
+      .edge-opt { stroke: #64748b; stroke-width: 1.3; stroke-dasharray: 4 3; fill: none; }
+      .edge-lbl { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-size: 9.8px; font-weight: 600; fill: #1e293b; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-opt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="600"/>
+  <text class="title" x="28" y="34">C4 Deployment View — Host Packaging, User Session, and XDG Files</text>
+  <text class="subtitle" x="28" y="53">Single-host x86-64 baseline Linux workstation (no root privileges, no network sockets, headless-capable)</text>
+
+  <!-- Host boundary -->
+  <rect class="host" x="24" y="72" width="912" height="504"/>
+  <text class="host-lbl" x="42" y="96">Deployment Node: Synapse Linux Desktop Host (x86-64 baseline, unprivileged user session)</text>
+
+  <!-- Top Left: /usr Package Tree -->
+  <rect class="node-blue" x="44" y="114" width="416" height="168"/>
+  <text class="lbl-b" x="60" y="138">Installed Package Tree (/usr — Read-Only)</text>
+  <text class="mono" x="60" y="160">/usr/bin/synapse-workspaces  (0755, PIE, RELRO+NOW)</text>
+  <text class="mono" x="60" y="178">/usr/include/synapse/workspaces.h  (0644)</text>
+  <text class="mono" x="60" y="196">/usr/share/synapse-workspaces/45-synapse-workspaces.conf</text>
+  <text class="mono" x="60" y="214">/usr/share/doc/synapse-workspaces/*</text>
+  <text class="mono" x="60" y="232">/usr/share/licenses/synapse-workspaces/LICENSE</text>
+  <text class="txt" x="60" y="258">Dynamic libs: libsynapse-core.so, libjson-c.so, libc</text>
+  <text class="txt" x="60" y="273">Build flags: -O2 -std=c17 -D_FORTIFY_SOURCE=3 -march=x86-64</text>
+
+  <!-- Top Right: Graphical Session Processes -->
+  <rect class="node" x="500" y="114" width="416" height="168"/>
+  <text class="lbl-d" x="516" y="138">User Graphical Session Processes</text>
+  <rect class="node-blue" x="516" y="150" width="186" height="56"/>
+  <text class="lbl-b" x="609" y="171" text-anchor="middle">watch Daemon (1x)</text>
+  <text class="txt" x="609" y="187" text-anchor="middle">exec-once via Hyprland</text>
+  <text class="txt" x="609" y="200" text-anchor="middle">foreground, user-owned</text>
+
+  <rect class="node-blue" x="714" y="150" width="186" height="56"/>
+  <text class="lbl-b" x="807" y="171" text-anchor="middle">Short-Lived CLI Calls</text>
+  <text class="txt" x="807" y="187" text-anchor="middle">status, plan/apply, nav,</text>
+  <text class="txt" x="807" y="200" text-anchor="middle">activate, overview, reconcile</text>
+
+  <rect class="node-opt" x="516" y="216" width="186" height="54"/>
+  <text class="lbl-d" x="609" y="237" text-anchor="middle">Hyprland Compositor</text>
+  <text class="txt" x="609" y="253" text-anchor="middle">Native-Lua or legacy</text>
+  <text class="txt" x="609" y="266" text-anchor="middle">dispatcher runtime</text>
+
+  <rect class="node-opt" x="714" y="216" width="186" height="54"/>
+  <text class="lbl-d" x="807" y="237" text-anchor="middle">Quickshell (Optional)</text>
+  <text class="txt" x="807" y="253" text-anchor="middle">qs -c synapse</text>
+  <text class="txt" x="807" y="266" text-anchor="middle">overview &amp; feedback</text>
+
+  <!-- Bottom Left: XDG State & Config -->
+  <rect class="node" x="44" y="328" width="416" height="140"/>
+  <text class="lbl-d" x="60" y="352">XDG Durable State &amp; Config (Mode 0600, O_NOFOLLOW)</text>
+  <text class="mono" x="60" y="376">$XDG_STATE_HOME/synapse/workspaces/topology.json</text>
+  <text class="txt" x="72" y="392">Authoritative revision, nextOrdinal, &lt;=32 children (v1/v2/v3)</text>
+  <text class="mono" x="60" y="412">$XDG_STATE_HOME/synapse/workspaces/topology.json.lock</text>
+  <text class="txt" x="72" y="428">Exclusive flock serializing apply &amp; reconcile</text>
+  <text class="mono" x="60" y="448">$XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf</text>
+  <text class="txt" x="72" y="462">Verified Hyprland projection (bases 1-4 + persistent children)</text>
+
+  <!-- Bottom Right: XDG Runtime -->
+  <rect class="node" x="500" y="328" width="416" height="140"/>
+  <text class="lbl-d" x="516" y="352">XDG Runtime Directory (tmpfs, Mode 0700 / 0600)</text>
+  <text class="mono" x="516" y="378">$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock</text>
+  <text class="txt" x="528" y="394">Non-blocking flock enforcing single watcher per runtime</text>
+  <text class="mono" x="516" y="418">$XDG_RUNTIME_DIR/hypr/&lt;instance&gt;/.socket2.sock</text>
+  <text class="txt" x="528" y="434">Hyprland event stream read directly via AF_UNIX</text>
+  <text class="txt" x="516" y="458">Test overrides: SYNAPSE_WORKSPACES_{STATE,CONFIG,WATCH_LOCK,EVENT_STREAM}</text>
+
+  <!-- Headless banner -->
+  <rect class="node-opt" x="44" y="488" width="872" height="70"/>
+  <text class="lbl-d" x="60" y="512">Headless / Non-Graphical Operation Mode</text>
+  <text class="txt" x="60" y="531">When Wayland or Hyprland is absent, status --format json and plan ensure-bases remain operational using XDG state alone.</text>
+  <text class="txt" x="60" y="547">status reports backendAvailable:false; compositor-dependent actions fail explicitly with exit code 3 (no fallback mutation).</text>
+
+  <!-- Connecting arrows -->
+  <path class="edge" d="M 460 178 L 500 178" marker-end="url(#arrow)"/>
+  <text class="edge-lbl" x="480" y="170" text-anchor="middle">exec</text>
+
+  <path class="edge" d="M 760 282 L 760 304 L 252 304 L 252 328" marker-end="url(#arrow)"/>
+  <text class="edge-lbl" x="396" y="299" text-anchor="middle">flock + atomic state/config</text>
+
+  <path class="edge" d="M 609 282 L 609 328" marker-end="url(#arrow)"/>
+  <text class="edge-lbl" x="668" y="310" text-anchor="middle">AF_UNIX + watch.lock</text>
+
+  <path class="edge-opt" d="M 500 244 L 478 244 L 478 448 L 460 448" marker-end="url(#arrow-opt)"/>
+  <text class="edge-lbl" x="478" y="370" text-anchor="middle" transform="rotate(-90 478 370)">sources conf</text>
+</svg>

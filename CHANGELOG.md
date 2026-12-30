@@ -1,4 +1,18 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Changelog
+
+## Source packaging revision — unreleased
+
+- Migrate reviewed first-party source to MIT, add license authority and source
+  distribution checks, and retain the selected topology/dispatch contracts.
+
+## 0.1.0-alpha.7
+
+- Auto-detect native-Lua Hyprland with a typed no-op dispatcher probe.
+- Use fixed typed Lua dispatch expressions for workspace activation, exact-window movement, focus and fullscreen while retaining legacy compatibility.
+- Require exact `ok` acknowledgement from compositor mutation dispatches.
+- Report bounded locale-neutral `reasonId` values for dedicated transition failures.
+- Add complete native-Lua dedicated enter/exit fixture coverage.
 
 ## 0.1.0-alpha.6
 

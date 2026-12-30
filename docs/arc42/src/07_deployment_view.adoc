@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+[[section-deployment-view]]
+== Deployment View
+
+`synapse-workspaces` runs strictly on a single Linux desktop host within an
+unprivileged user session. It binds no network ports, requires no elevated
+privileges, and degrades cleanly when no Wayland compositor is running.
+
+.C4 Deployment View — Installed Package Tree, XDG Directories, Session Processes, and Headless Mode (source: `docs/c4/workspace.dsl`)
+image::../../c4/images/04-deployment.svg[C4 Deployment diagram showing /usr package files, graphical user session processes, XDG state/config/runtime directories, and headless mode,width=760]
+
+=== Infrastructure & Installed Artifacts
+
+`make install` populates the target root (`PREFIX=/usr` by default):
+
+[cols="3,1,4",options="header"]
+|===
+|Installed Path |Mode |Role
+
+|`/usr/bin/synapse-workspaces`
+|`0755`
+|Hardened x86-64-baseline C17 PIE executable (`RELRO+NOW`, `FORTIFY=3`, stack protector).
+
+|`/usr/include/synapse/workspaces.h`
+|`0644`
+|Public version, limit, and schema identifier header.
+
+|`/usr/share/synapse-workspaces/45-synapse-workspaces.conf`
+|`0644`
+|Static safe fallback Hyprland config fragment (`exec-once` watcher, swipe guard, persistent bases `1`–`4`).
+
+|`/usr/share/doc/synapse-workspaces/{README.md,CHANGELOG.md,json-contracts.md}`
+|`0644`
+|Packaged top-level reference documentation.
+
+|`/usr/share/licenses/synapse-workspaces/{LICENSE,LICENSE-AUTHORITY.md}`
+|`0644`
+|MIT license text and provenance record.
+|===
+
+=== Runtime Files & User Directories
+
+[cols="3,1,4",options="header"]
+|===
+|Path (Default) |Mode |Purpose & Override
+
+|`$XDG_STATE_HOME/synapse/workspaces/topology.json`
+|`0600`
+|Authoritative topology state (`state/v1`–`v3`, ≤ 64 KiB). Override: `SYNAPSE_WORKSPACES_STATE` (must be absolute).
+
+|`$XDG_STATE_HOME/synapse/workspaces/topology.json.lock`
+|`0600`
+|Exclusive `flock` serializing `apply` and `reconcile`.
+
+|`$XDG_CONFIG_HOME/hypr/conf.d/45-synapse-workspaces.conf`
+|`0600`
+|Verified, atomically projected Hyprland rules sourced by Hyprland. Override: `SYNAPSE_WORKSPACES_CONFIG` (must be absolute).
+
+|`$XDG_RUNTIME_DIR/synapse-workspaces/watch.lock`
+|`0600`
+|Non-blocking exclusive `flock` enforcing one watcher per user runtime (directory mode `0700`, owner UID verified). Override: `SYNAPSE_WORKSPACES_WATCH_LOCK`.
+
+|`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock`
+|Socket
+|Hyprland event stream consumed directly via `AF_UNIX`. Override for fixture tests: `SYNAPSE_WORKSPACES_EVENT_STREAM` (regular file or FIFO).
+|===
+
+=== Diagnostic & Test Environment Overrides
+
+Executable overrides (`SYNAPSE_WORKSPACES_HYPRCTL`, `SYNAPSE_WORKSPACES_HYPRLAND`,
+`SYNAPSE_WORKSPACES_QS`) accept only absolute paths (no shell syntax) and are
+used by the isolated test harness (`tests/run.sh`).
+`SYNAPSE_WORKSPACES_HYPR_DISPATCH=lua|legacy` forces one of the two compiled
+dispatch families for deterministic diagnostics without accepting command text.
+Config verification writes a private temporary staging file via `mkstemp`,
+executes `Hyprland --verify-config -c <staged>`, and unlinks it before atomic
+publication.

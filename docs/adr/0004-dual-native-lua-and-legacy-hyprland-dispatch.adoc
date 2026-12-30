@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+= ADR 0004: Auto-Probed Native-Lua and Legacy Hyprland Dispatch with Bounded `reasonId`
+
+* **Status:** Accepted
+* **Date:** 2026-09-26 (native-Lua dispatch introduced 2026-08-28 in `v0.1.0-alpha.7` / `1ca3efe`, integrated into MIT source candidate `f7a2a49`)
+* **Origin:** `v0.1.0-alpha.7` (`1ca3efe`) and `f7a2a49`
+
+== Context
+
+Hyprland sessions configured with native Lua interpret `hyprctl dispatch`
+arguments as Lua dispatcher expressions rather than legacy dispatcher keywords
+(`workspace`, `movetoworkspacesilent`, `focuswindow`, `fullscreen`). Moreover,
+`hyprctl dispatch` can exit with status `0` even when a dispatcher rejects an
+expression. At the same time, GUI clients consuming `synapse.workspaces.apply/v1`
+need deterministic, locale-neutral failure classification without parsing
+English `error` prose.
+
+== Decision
+
+1. Probe `hyprctl dispatch hl.dsp.no_op()` at most once per short-lived CLI
+   process (`hypr_dispatch_mode` in `src/backend.c`), caching the result in
+   process memory. Exact stdout `ok` (with optional `\n`) selects
+   `SW_HYPR_DISPATCH_LUA`; any other result selects `SW_HYPR_DISPATCH_LEGACY`.
+2. Support deterministic diagnostic/test selection via
+   `SYNAPSE_WORKSPACES_HYPR_DISPATCH=lua|legacy`, rejecting any other value
+   with `EINVAL` (exit code `3` on dispatch) and never accepting arbitrary
+   command text.
+3. Restrict native-Lua dispatch strictly to four compile-time expression
+   templates over validated workspace selectors (`1`..`4` or
+   `name:synapse-child-b[1-4]-c<ordinal>`) and validated `0x<hex>` addresses:
+   `hl.dsp.focus({ workspace = "..." })`,
+   `hl.dsp.window.move({ workspace = "...", follow = false, window = "address:..." })`,
+   `hl.dsp.focus({ window = "address:..." })`, and
+   `hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set|unset", window = "address:..." })`.
+4. Require every mutating dispatch in both Lua and legacy modes to return exit
+   status `0` **and** exact stdout `ok` / `ok\n` (`hypr_dispatch_exact`).
+5. Emit one bounded locale-neutral `reasonId` (`synapse.workspaces.error.*`,
+   nine defined identifiers) on failed dedicated-fullscreen `apply` responses
+   so GUIs map failure classes through typed translation IDs instead of parsing
+   English error messages.
+
+== Consequences
+
+* **Positive:** Seamless interoperability across both native-Lua and legacy
+  Hyprland sessions with zero user configuration; eliminates silent dispatch
+  rejections; enforces Synapse localization separation between machine IDs and
+  GUI prose.
+* **Trade-offs:** Couples `src/backend.c` to Hyprland's native-Lua `hl.dsp.*`
+  expression signatures, which may evolve across upstream Hyprland releases.
